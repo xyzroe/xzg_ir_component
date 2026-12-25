@@ -24,8 +24,8 @@ client, web server, settings or pins. The application passes a config struct and
 [Integration API](#-integration-api).
 
 > [!NOTE]
-> **Sending and receiving are not yet verified on hardware.** The logic is covered by host tests and the example builds for both chips;
-> tests on a board are in progress.
+> **Hardware status:** sending and receiving are verified on a classic ESP32 (LED to own receiver, Home Assistant and HOMEd over MQTT).
+> Not yet verified: ESP32-S3 on hardware, a real remote or IR appliance, range and carrier frequency.
 
 ## ⭐ Features
 
@@ -73,7 +73,7 @@ Use the component as a git dependency in the `idf_component.yml` of your main co
 dependencies:
   xyzroe/xzg_ir_component:
     git: https://github.com/xyzroe/xzg_ir_component.git
-    version: main   # tag, branch or commit
+    version: v0.1.0 # tag, branch or commit
 ```
 
 It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
