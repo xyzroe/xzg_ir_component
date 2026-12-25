@@ -1,0 +1,1 @@
+{"name":"IR preset","uniq_id":"XZG-1A2B-ir_preset","stat_t":"XZG/ir/status","cmd_t":"XZG/ir/cmd/select","val_tpl":"{{ value_json.preset }}","options":["New preset","TV power","Fan \"1\""],"ic":"mdi:remote","ent_cat":"config","avty_t":"XZG/status","dev":{"ids":["XZG-1A2B"],"name":"XZG-1A2B"}}

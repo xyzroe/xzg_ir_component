@@ -66,12 +66,24 @@ Subscriptions: `T/ir/send`, `T/ir/cmd/+`. Retained incoming messages are ignored
 ```
 Reasons: `badJson` `badTimings` `badName` `badValue` `nameUsed` `notFound` `noLast` `busy` `blocked` `noTx` `noRx` `noSpace` `noStorage` `tooLong` `timeout` (nothing learned in 30 s) `noMem` `unknownCmd` `sendFailed`.
 
+Over HTTP `get` publishes no event. All other commands publish their result on MQTT and SSE too.
+
+### Details
+- Names: 1-32 characters (up to 96 bytes UTF-8), unique, spaces at the ends are removed.
+- Learning again (`save` button, `last`, or `timings` for an existing `id`) keeps the carrier and `times` of the preset unless they are given.
+- The learned code is used up by a successful save. A second press then only changes the name.
+- While learning, at most 3 identical frames in a row are joined (held key). The result comes `irJoin` + 500 ms after the last frame; with `irJoin` 0 at once.
+- Frames below 6 timings are noise. At most 5 received codes per second are published, all are counted.
+- `irMute` 0 switches the muting off completely, also while sending: for a loopback test of the own transmitter.
+- Four codes can wait behind the one being sent, then `busy`.
+- `T/ir/status` with a new preset name is held back until the select options were announced to Home Assistant.
+
 ## HTTP
 | Request | Answer |
 |---|---|
 | `GET /api/ir/status` `/presets` `/settings` | the objects above (settings without `event`) |
 | `GET /api/ir/preset?id=3` or `?last=1` | the `preset` / `last` object |
-| `GET /api/ir/export` | `{"presets":[{"id":3,"name":"..","timings":[..],"modulation":38000,"times":1}]}` |
+| `GET /api/ir/export` | `{"presets":[{"id":3,"name":"..","timings":[..],"modulation":38000,"times":1}, ...]}` |
 | `POST /api/ir/<command>` | the event object |
 
 Errors: the `error` object with status 400, 404 (`notFound`, `noLast`, `unknownCmd`), 409 (`busy`, `blocked`, `nameUsed`, `noTx`, `noRx`), 413 (`tooLong`), 507 (`noSpace`, `noStorage`), 500 (`noMem`, `sendFailed`).

@@ -1,0 +1,9 @@
+menu "IR example"
+    config EXAMPLE_IR_TX
+        int "Transmitter GPIO (-1 = none)"
+        default 4
+    config EXAMPLE_IR_RX
+        int "Receiver GPIO (-1 = none)"
+        default 34 if IDF_TARGET_ESP32
+        default 5
+endmenu

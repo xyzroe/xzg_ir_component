@@ -1,0 +1,1 @@
+{"name":"IR preset name","uniq_id":"XZG-1A2B-ir_name","stat_t":"XZG/ir/status","cmd_t":"XZG/ir/cmd/name","val_tpl":"{{ value_json.name }}","min":0,"max":32,"ic":"mdi:form-textbox","ent_cat":"config","avty_t":"XZG/status","dev":{"ids":["XZG-1A2B"],"name":"XZG-1A2B"}}

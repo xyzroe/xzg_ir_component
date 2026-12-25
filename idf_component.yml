@@ -1,0 +1,16 @@
+name: "xzg_ir_component"
+version: "0.1.0"
+maintainers: ["xyzroe <i@xyzroe.cc>"]
+description: "IR transmitter and receiver for ESP32 / ESP32-S3: raw timings, learning, presets, MQTT with Home Assistant (MQTT Infrared) and HOMEd discovery, REST API"
+url: "https://github.com/xyzroe/xzg_ir_component"
+repository: "https://github.com/xyzroe/xzg_ir_component.git"
+documentation: "https://github.com/xyzroe/xzg_ir_component/blob/main/README.md"
+issues: "https://github.com/xyzroe/xzg_ir_component/issues"
+tags: ["infrared", "rmt", "mqtt", "homeassistant", "homed"]
+targets: ["esp32", "esp32s3"]
+dependencies:
+  idf: ">=6.1.0"
+files:
+  exclude:
+    - "host_test/**/*"
+    - "examples/**/build/**/*"

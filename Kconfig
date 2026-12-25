@@ -1,0 +1,25 @@
+menu "XZG IR"
+    config XZG_IR
+        bool "IR transmitter / receiver"
+        depends on SOC_RMT_SUPPORTED
+        default y
+        help
+            Builds xzg_ir_component (contract: docs/IR_INTERFACES.md). Off: no code of this component is linked.
+    config XZG_IR_TASK_STACK
+        int "Stack of the worker task, bytes"
+        depends on XZG_IR
+        default 5120
+        help
+            File writes, discovery and the callbacks of the host run in this task.
+    config XZG_IR_TASK_PRIO
+        int "Priority of the worker task"
+        depends on XZG_IR
+        range 1 20
+        default 6
+    config XZG_IR_MIN_FREE_HEAP
+        int "Free internal heap needed to start, bytes"
+        depends on XZG_IR
+        default 40000
+        help
+            Below this the IR parts are not started; presets can still be edited.
+endmenu

@@ -1,0 +1,102 @@
+#pragma once
+// Internal interfaces. Everything here except ir_out / ir_json / ir_code runs in one task (the worker): no locks.
+#include "xzg_ir.h"
+
+// ---- growing text buffer ----
+typedef struct { char *p; size_t n, cap; bool fail; } ir_out_t;
+void ir_out_raw(ir_out_t *o, const char *s);
+void ir_out_mem(ir_out_t *o, const char *s, size_t n);
+void ir_out_str(ir_out_t *o, const char *s);              // quoted + escaped
+void ir_out_fmt(ir_out_t *o, const char *fmt, ...) __attribute__((format(printf, 2, 3))); // < 128 bytes
+void ir_out_code(ir_out_t *o, const ir_code_t *c, bool times); // "timings":[..],"modulation":..[,"times":..]
+void ir_out_free(ir_out_t *o);
+
+// ---- codes ----
+const char *ir_code_check(const ir_code_t *c);            // NULL = good, else reason
+int64_t ir_code_air_us(const ir_code_t *c);               // with repeats and pauses
+int64_t ir_timings_us(const int32_t *t, int n);
+bool ir_code_copy(ir_code_t *dst, const ir_code_t *src);  // frees dst first
+void ir_code_free(ir_code_t *c);
+bool ir_frames_equal(const int32_t *a, int na, const int32_t *b, int nb);
+// RMT words (level bit 15/31, 15 bit us) -> timings: starts and ends with a mark. Returns the count, capped at max.
+int ir_symbols_to_timings(const uint32_t *sym, int nsym, int32_t *out, int max);
+// timings -> RMT words, piece by piece, used by the encoder callback
+#define IR_PIECE_US 32767
+typedef struct { const ir_code_t *c; int i, rep; int32_t rem; bool on, gap; } ir_gen_t;
+void ir_gen_init(ir_gen_t *g, const ir_code_t *c);
+bool ir_gen_half(ir_gen_t *g, uint32_t *half);            // false = finished
+
+// ---- requests ----
+enum { IR_H_TIMINGS = 1, IR_H_MOD = 2, IR_H_TIMES = 4, IR_H_ID = 8, IR_H_NAME = 16, IR_H_LAST = 32 };
+typedef struct { // the irXxx settings are read by ir_json_settings()
+    unsigned has;
+    ir_code_t code;
+    int id;
+    bool last;
+    char name[IR_NAME_BYTES + 1];
+} ir_req_t;
+const char *ir_json_req(const char *js, int len, ir_req_t *r); // JSON object -> request, NULL = good; ir_req_free() always
+void ir_req_free(ir_req_t *r);
+const char *ir_json_settings(const char *js, int len, ir_settings_t *s);
+bool ir_json_is_object(const char *js, int len);
+bool ir_json_int(const char *js, int len, int *v);         // the whole text is one whole number
+bool ir_json_text(const char *js, int len, char *out, size_t cap); // JSON string or plain text; false = too long
+bool ir_name_clean(char *name);                            // trims; false = not 1-32 characters of valid UTF-8
+bool ir_settings_ok(const ir_settings_t *s);
+
+// ---- presets ----
+typedef struct { uint16_t id, n; uint32_t modulation, size; uint8_t times; bool ha; char *name; } ir_preset_t; // ha = config to send
+enum { IR_DISC_HA = 1, IR_DISC_HOMED = 2 };
+void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_free)(void));
+void ir_store_close(void);                                 // host tests: forget everything
+bool ir_store_ready(void);
+int ir_store_count(void);
+ir_preset_t *ir_store_at(int i);                           // ascending ids, NULL = end
+ir_preset_t *ir_store_id(int id);
+ir_preset_t *ir_store_name(const char *name);
+uint32_t ir_store_bytes(void);
+int ir_store_next_id(void);
+const char *ir_store_load(int id, ir_code_t *c);
+const char *ir_store_put(int *id, const char *name, const ir_code_t *c); // *id 0 = create, returns the new id
+const char *ir_store_remove(int id);
+int ir_store_clear_id(void);                               // deleted preset whose HA config must be cleared, 0 = none
+void ir_store_cleared(int id);
+unsigned ir_store_disc(void);                              // discovery that was announced (IR_DISC_*)
+void ir_store_set_disc(unsigned bits);
+
+// ---- command layer ----
+void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx);
+const char *ir_core_exec(const char *name, const char *js, int len, bool async, ir_out_t *out); // reason or NULL
+const char *ir_core_send(ir_code_t *c);                   // xzg_ir_send(): takes the timings
+void ir_core_reject(const char *cmd, const char *reason);
+void ir_core_frame(const int32_t *t, int n, int64_t start_us, bool cut);
+void ir_core_tx_done(void);
+void ir_core_tick(void);
+bool ir_core_busy(void);                                   // short ticks wanted
+bool ir_core_tx(void);
+bool ir_core_rx(void);
+void ir_core_status(ir_out_t *o);
+void ir_core_presets(ir_out_t *o);
+void ir_core_notify(const char *event, const char *json);
+void ir_core_settings(ir_settings_t *s);                   // any task
+bool ir_core_set_settings(const ir_settings_t *s);         // any task
+
+// ---- MQTT side ----
+void ir_pub_connect(void);
+void ir_pub_birth(void);
+void ir_pub_event(const char *json, size_t n);
+void ir_pub_received(const char *json, size_t n);
+void ir_pub_status(void);                                  // changed: sent by the tick, also to the browser
+void ir_pub_presets(int id);                               // list changed; id = preset whose name changed or 0
+void ir_pub_tick(void);
+bool ir_pub_busy(void);
+
+// ---- provided by the platform (driver/ir_task.c, host tests: stubs) ----
+uint32_t ir_now_ms(void);
+int64_t ir_now_us(void);
+bool ir_drv_send(const ir_code_t *c, uint8_t duty);        // c stays valid until ir_core_tx_done()
+void ir_lock(void);
+void ir_unlock(void);
+// queues for the worker, any task
+bool ir_post_cmd(const char *name, const char *js, int len, const char *reject);
+void ir_post_connect(bool birth);

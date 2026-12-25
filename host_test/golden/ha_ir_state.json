@@ -1,0 +1,1 @@
+{"name":"IR status","uniq_id":"XZG-1A2B-ir_state","stat_t":"XZG/ir/status","val_tpl":"{{ value_json.state }}","dev_cla":"enum","options":["idle","learning","learned","sending","error"],"ic":"mdi:remote","ent_cat":"diagnostic","avty_t":"XZG/status","dev":{"ids":["XZG-1A2B"],"name":"XZG-1A2B"}}

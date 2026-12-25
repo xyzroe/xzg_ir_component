@@ -34,7 +34,7 @@ bool ir_mqtt_on_data(const char *topic, int tlen, const char *data, int dlen, bo
 
 // Helpers for the host's reassembly of messages longer than the client buffer (up to IR_JSON_MAX bytes)
 bool ir_mqtt_is_topic(const char *topic, int tlen);                         // <base>/ir/send or <base>/ir/cmd/<name>
-void ir_mqtt_reject(const char *topic, int tlen, const char *reason);       // error event for a dropped message; "tooLong", "busy"
+void ir_mqtt_reject(const char *topic, int tlen, const char *reason);       // error event for a dropped message; reason = string literal: "tooLong", "busy", "noMem"
 
 #ifdef __cplusplus
 }

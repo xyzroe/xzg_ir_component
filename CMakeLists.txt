@@ -1,0 +1,16 @@
+# xzg_ir_component: raw-timing IR transmitter / receiver with presets, MQTT, discovery (Home Assistant, HOMEd) and REST API.
+# Sources are compiled only when CONFIG_XZG_IR is set; the headers in include/ are always exported.
+set(ir_srcs)
+if(CONFIG_XZG_IR)
+    list(APPEND ir_srcs
+        "driver/ir_rmt.c" "driver/ir_task.c"
+        "core/ir_code.c" "core/ir_json.c" "core/ir_store.c" "core/ir_cmd.c"
+        "mqtt/ir_mqtt.c" "mqtt/ir_disc.c" "mqtt/ir_disc_ha.c" "mqtt/ir_disc_homed.c"
+        "api/ir_http.c")
+endif()
+idf_component_register(
+    SRCS ${ir_srcs}
+    INCLUDE_DIRS "include"
+    PRIV_INCLUDE_DIRS "core" "driver" "mqtt"
+    REQUIRES esp_common esp_http_server
+    PRIV_REQUIRES esp_driver_rmt esp_driver_gpio esp_timer)
