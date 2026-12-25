@@ -36,11 +36,11 @@ typedef struct {
     uint8_t duty;    // irDuty  25-50 %, carrier duty
     uint8_t idle;    // irIdle  5-32 ms, silence that ends a frame
     uint8_t join;    // irJoin  0-200 ms, learning: frames with a pause up to this are one code
-    uint16_t mute;   // irMute  0-1000 ms, receiver muted while sending and this long after; 0 = never muted (loopback test)
+    uint16_t mute;   // irMute  0-1000 ms, receiver off while sending and this long after; 0 = stays on (loopback test)
     uint32_t rx_hz;  // irRxHz  20000-60000 Hz, reported for received codes (a receiver module removes the carrier)
-    bool rx_pub;     // irRxPub publish every received code; false = only while learning
+    bool rx_pub;     // irRxPub listen continuously: receive and publish every code; false = the receiver runs only while learning
 } ir_settings_t;
-#define IR_SETTINGS_DEFAULT { .duty = 33, .idle = 10, .join = 100, .mute = 50, .rx_hz = 38000, .rx_pub = true }
+#define IR_SETTINGS_DEFAULT { .duty = 33, .idle = 10, .join = 100, .mute = 50, .rx_hz = 38000, .rx_pub = false }
 
 // All callbacks run in the worker task of the component unless noted; they must not call xzg_ir_command() with a reply.
 typedef struct {

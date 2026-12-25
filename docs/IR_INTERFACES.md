@@ -30,9 +30,10 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 
 ### Status
 ```json
-{"tx":true,"rx":true,"state":"idle","preset":"New preset","name":"","count":7,"max":24,"bytes":9216,"maxBytes":49152,
+{"tx":true,"rx":true,"listen":false,"state":"idle","preset":"New preset","name":"","count":7,"max":24,"bytes":9216,"maxBytes":49152,
  "storage":true,"learned":false,"last":68,"sent":41,"received":12,"errors":0,"err":""}
 ```
+- `tx`, `rx`: part fitted. `listen`: the receiver is in use (`irRxPub` on, or learning); the short pauses while sending are not shown.
 - `state`: `idle`, `learning`, `learned` (a learned code waits for save), `sending`, `error` (the last command failed; until the next command).
 - `preset`: name of the selected preset or `New preset`. `name`: drafted name. `last`: number of timings of the last received code, 0 = none.
 - `err`: reason of the last error, stays until the next error-free command (a successful `get` does not clear it) or a learned code.
@@ -78,7 +79,9 @@ Over HTTP `get` publishes no event. All other commands publish their result on M
 - The learned code is used up by a successful save. A second press then only changes the name.
 - While learning, at most 3 identical frames in a row are joined (held key). The result comes `irJoin` + 500 ms after the last frame; with `irJoin` 0 at once.
 - Frames below 6 timings are noise. At most 5 received codes per second are published, all are counted.
-- `irMute` 0 switches the muting off completely, also while sending: for a loopback test of the own transmitter.
+- `irRxPub` = listen continuously, default `false`. Off: the receiver hardware is stopped and runs only while learning (started by `learn`, stopped by a learned code, an error, `learn` `false` or after 30 s). Nothing else is received, counted or published; the learned code still goes to `T/ir/received`.
+- The receiver is stopped before a code is sent and starts again `irMute` ms after the end of the last one (repeats and waiting codes included), also while learning. A code that was being received then is dropped and learning waits for a new one; so is the rest of a code that began before the receiver started.
+- `irMute` 0 leaves the receiver on while sending: for a loopback test of the own transmitter.
 - Four codes can wait behind the one being sent, then `busy`.
 - `T/ir/status` with a new preset name is held back until the select options were announced to Home Assistant.
 
@@ -109,7 +112,7 @@ Topic `<ha prefix>/<component>/<id>/<object>/config`, `uniq_id` = `<id>-<object>
 | Component / object | Entity | Announced with | Topics |
 |---|---|---|---|
 | `infrared` / `ir_tx` | IR transmitter | transmitter | command `T/ir/send` |
-| `infrared` / `ir_rx` | IR receiver | receiver | state `T/ir/received` |
+| `infrared` / `ir_rx` | IR receiver | receiver and `irRxPub` on | state `T/ir/received` |
 | `select` / `ir_preset` | IR preset | any | `T/ir/status`, `T/ir/cmd/select` |
 | `text` / `ir_name` | IR preset name | any | `T/ir/status`, `T/ir/cmd/name` |
 | `button` / `ir_learn` | IR learn | receiver | `T/ir/cmd/learn` |
@@ -119,7 +122,7 @@ Topic `<ha prefix>/<component>/<id>/<object>/config`, `uniq_id` = `<id>-<object>
 | `button` / `ir_p<preset id>` | one per preset, with its name | transmitter | `T/ir/cmd/run` |
 
 - `infrared` needs Home Assistant 2026.8 or newer; the other entities work with older versions.
-- The receiver entity gets every code only with `irRxPub` on, otherwise only learned ones.
+- The receiver entity exists only with `irRxPub` on (default off): it is announced when the setting is switched on and removed when it is switched off.
 - `dev` is the text from `ha_device()`; without it `{"ids":["<id>"],"name":"<id>"}`. The preset buttons always use only `{"ids":["<id>"]}`, so an own block must have `<id>` in `ids`.
 
 ### HOMEd

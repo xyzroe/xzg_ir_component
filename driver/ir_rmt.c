@@ -37,6 +37,7 @@ static rmt_encoder_handle_t s_enc;
 static ir_code_t s_code;   // timings belong to the send queue
 static ir_gen_t s_gen;
 static volatile bool s_done;
+static void listen(bool on);
 
 TX_ATTR static size_t encode(const void *data, size_t size, size_t written, size_t room, rmt_symbol_word_t *sym, bool *done, void *arg)
 {
@@ -88,6 +89,7 @@ bool ir_drv_send(const ir_code_t *code, uint8_t duty)
     if (!s_txc) return false;
     const rmt_carrier_config_t car = {.frequency_hz = code->modulation, .duty_cycle = duty / 100.0f};
     const rmt_transmit_config_t tc = {.loop_count = 0, .flags.eot_level = 0};
+    listen(ir_core_listen()); // off before the first pulse, unless irMute is 0
     s_code = *code;
     s_done = false;
     esp_err_t e = rmt_apply_carrier(s_txc, code->modulation ? &car : NULL);
@@ -105,13 +107,15 @@ static rx_buf_t s_buf[RX_BUFS];
 static int s_cap;          // symbols per buffer
 static int s_read;         // next buffer to read, frames stay in order
 static volatile int s_armed = -1;
+static volatile bool s_on; // channel enabled: listening
+static int64_t s_since;    // us, enabled
 static volatile uint8_t s_idle = 10;
 static int32_t *s_t;
 
 RX_ATTR static bool arm(int i)
 {
     rx_buf_t *b = &s_buf[i];
-    if (b->st != FREE) return false;
+    if (!s_on || b->st != FREE) return false;
     const rmt_receive_config_t rc = {.signal_range_min_ns = 2000, .signal_range_max_ns = s_idle * 1000000u};
     b->idle = s_idle;
     b->st = ARMED;
@@ -167,7 +171,6 @@ static esp_err_t rx_start(const xzg_ir_config_t *cfg)
     const rmt_rx_event_callbacks_t cb = {.on_recv_done = on_received};
     if (!ok) e = ESP_ERR_NO_MEM;
     if (!e) e = rmt_rx_register_event_callbacks(s_rxc, &cb, NULL);
-    if (!e) e = rmt_enable(s_rxc);
     if (e)
     {
         rmt_del_channel(s_rxc);
@@ -178,6 +181,34 @@ static esp_err_t rx_start(const xzg_ir_config_t *cfg)
     }
     else ESP_LOGI(TAG, "receive: GPIO%d%s, %u symbols", cfg->rx_pin, cfg->rx_inverted ? " active high" : "", (unsigned)c.mem_block_symbols);
     return e;
+}
+
+// Runs the receiver only while it is needed. Off: channel disabled, no interrupts, frames not read yet are dropped.
+static void listen(bool on)
+{
+    if (!s_rxc || on == s_on) return;
+    if (on)
+    {
+        esp_err_t e = rmt_enable(s_rxc);
+        if (e) // the interrupt was just finishing a frame during the last rmt_disable()
+        {
+            rmt_disable(s_rxc);
+            e = rmt_enable(s_rxc);
+        }
+        if (e) return; // next poll
+        s_since = esp_timer_get_time();
+        s_on = true;
+    }
+    else
+    {
+        s_on = false; // the interrupt does not arm any more
+        for (int i = 0; i < 5 && rmt_disable(s_rxc) != ESP_OK; i++) vTaskDelay(1); // refused while the interrupt is arming
+        vTaskDelay(1); // an interrupt on the other core has ended
+        for (int i = 0; i < RX_BUFS; i++) s_buf[i].st = FREE;
+        s_armed = -1;
+        s_read = 0;
+    }
+    ESP_LOGD(TAG, "receiver %s", on ? "listening" : "stopped");
 }
 
 esp_err_t ir_rmt_start(const xzg_ir_config_t *cfg, bool *tx, bool *rx)
@@ -208,7 +239,10 @@ void ir_rmt_poll(void)
         const bool cut = b->n >= s_cap && b->sym[b->n - 1].duration0 && b->sym[b->n - 1].duration1;
         b->st = FREE;
         s_read = (s_read + 1) % RX_BUFS;
+        // no silence seen before it: the rest of a code that began while the receiver was off
+        if (start < s_since + b->idle * 1000) continue;
         ir_core_frame(s_t, n, start, cut);
     }
-    if (s_armed < 0) arm(s_read); // first time, or every buffer was full
+    listen(ir_core_listen());
+    if (s_on && s_armed < 0) arm(s_read); // first time, or every buffer was full
 }

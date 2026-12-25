@@ -73,7 +73,7 @@ Use the component as a git dependency in the `idf_component.yml` of your main co
 dependencies:
   xyzroe/xzg_ir_component:
     git: https://github.com/xyzroe/xzg_ir_component.git
-    version: v0.1.0 # tag, branch or commit
+    version: v0.1.1 # tag, branch or commit
 ```
 
 It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
@@ -148,9 +148,9 @@ Settings that change at run time (`ir_settings_t`, MQTT / REST command `settings
 | `irDuty` | 33 | 25-50 % | carrier duty |
 | `irIdle` | 10 | 5-32 ms | silence that ends a received frame |
 | `irJoin` | 100 | 0-200 ms | learning: frames with a pause up to this are one code |
-| `irMute` | 50 | 0-1000 ms | receiver muted while sending and this long after; 0 = never muted |
+| `irMute` | 50 | 0-1000 ms | receiver switched off while sending and this long after; 0 = stays on and hears the own transmitter |
 | `irRxHz` | 38000 | 20000-60000 Hz | carrier reported for received codes |
-| `irRxPub` | true | | publish every received code; false = only while learning |
+| `irRxPub` | false | | listen continuously: receive and publish every code. false = the receiver is off and runs only while learning (until a code or 30 s) |
 
 The component does not store them: the application gets `settings_changed()` and passes them to the next start.
 

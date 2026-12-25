@@ -14,6 +14,7 @@ static const ir_disc_io_t *s_io;
 static bool s_started;                  // connected at least once
 static char s_ha[PREFIX], s_homed[PREFIX]; // prefix in use
 static bool s_ha_on, s_homed_on;        // what the queue works towards
+static bool s_listen;                   // receiver entity announced for this value of irRxPub
 static unsigned s_fixed;                // bit per fixed HA config to send or clear
 static bool s_homed_due;
 static uint32_t s_last_ms, s_wait = RATE_MS;
@@ -55,6 +56,7 @@ void ir_disc_connected(void)
         s_homed_on = want_homed();
     }
     s_started = true;
+    s_listen = ir_core_continuous();
     if (s_ha_on || (ir_store_disc() & IR_DISC_HA)) all_ha();
     if (s_homed_on || (ir_store_disc() & IR_DISC_HOMED)) s_homed_due = true;
 }
@@ -92,6 +94,11 @@ static void follow(void)
         s_ha_on = true;
         all_ha();
     }
+    if (s_listen != ir_core_continuous()) // announce or remove the receiver entity
+    {
+        s_listen = !s_listen;
+        if (s_ha_on) s_fixed |= 1u << IR_HA_RX;
+    }
     if (s_homed_on && (!m || !msame)) { s_homed_on = false; s_homed_due = true; }
     else if (!s_homed_on && m && (msame || !s_homed_due))
     {
@@ -113,7 +120,7 @@ static bool one(void) // sends the next config; false = failed
     char topic[160];
     const char *id = s_io->device_id ? s_io->device_id() : "xzg-ir";
     const ir_mqtt_io_t *m = ir_mqtt_io();
-    ir_disc_ctx_t c = {.base = m && m->base ? m->base() : "XZG", .id = id, .tx = ir_core_tx(), .rx = ir_core_rx()};
+    ir_disc_ctx_t c = {.base = m && m->base ? m->base() : "XZG", .id = id, .tx = ir_core_tx(), .rx = ir_core_rx(), .listen = ir_core_continuous()};
     ir_out_t o = {0};
     const int del = ir_store_clear_id();
     ir_preset_t *p = NULL;
@@ -133,7 +140,7 @@ static bool one(void) // sends the next config; false = failed
     bool ok = true;
     if (fix >= 0 || p)
     {
-        const bool pub = s_ha_on && (fix >= 0 ? ir_ha_fixed_wanted(fix, c.tx, c.rx) : c.tx);
+        const bool pub = s_ha_on && (fix >= 0 ? ir_ha_fixed_wanted(fix, &c) : c.tx);
         if (pub) ir_store_set_disc(ir_store_disc() | IR_DISC_HA); // before the first one goes out
         if (fix >= 0)
         {

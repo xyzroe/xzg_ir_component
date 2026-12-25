@@ -10,7 +10,11 @@ static const struct { const char *comp, *obj; bool tx, rx; } FIXED[IR_HA_FIXED] 
 };
 
 const char *ir_ha_fixed_component(int i, const char **obj) { *obj = FIXED[i].obj; return FIXED[i].comp; }
-bool ir_ha_fixed_wanted(int i, bool tx, bool rx) { return (FIXED[i].tx && tx) || (FIXED[i].rx && rx); }
+bool ir_ha_fixed_wanted(int i, const ir_disc_ctx_t *c)
+{
+    if (i == IR_HA_RX && !c->listen) return false; // it would never get a code
+    return (FIXED[i].tx && c->tx) || (FIXED[i].rx && c->rx);
+}
 
 static void topic(ir_out_t *o, const char *key, const ir_disc_ctx_t *c, const char *leaf) // ,"key":"<base><leaf>"
 {
@@ -31,14 +35,14 @@ void ir_ha_fixed(ir_out_t *o, int i, const ir_disc_ctx_t *c)
 {
     static const char *const names[IR_HA_FIXED] = {"IR transmitter", "IR receiver", "IR preset", "IR preset name", "IR learn",
                                                   "IR save learned code", "IR delete preset", "IR status"};
-    ir_out_raw(o, i == 0 ? "{\"schema\":\"emitter\"," : i == 1 ? "{\"schema\":\"receiver\"," : "{");
+    ir_out_raw(o, i == 0 ? "{\"schema\":\"emitter\"," : i == IR_HA_RX ? "{\"schema\":\"receiver\"," : "{");
     ir_out_fmt(o, "\"name\":\"%s\"", names[i]);
     uid(o, c, FIXED[i].obj);
     const ir_preset_t *p;
     switch (i)
     {
     case 0: topic(o, "cmd_t", c, "/ir/send"); break;
-    case 1: topic(o, "stat_t", c, "/ir/received"); break;
+    case IR_HA_RX: topic(o, "stat_t", c, "/ir/received"); break;
     case 2:
         topic(o, "stat_t", c, "/ir/status");
         topic(o, "cmd_t", c, "/ir/cmd/select");

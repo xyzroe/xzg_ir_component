@@ -88,7 +88,10 @@ static void worker(void *arg)
         msg_t m;
         const bool busy = ir_pub_busy() || ir_core_busy();
         // everything that needs the task sends a notification, the queue holds the data
-        if (!uxQueueMessagesWaiting(s_q)) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(busy ? 50 : 1000));
+        uint32_t wait = busy ? 50 : 1000;
+        const uint32_t mute = ir_core_wanted() ? ir_core_mute_ms() : 0; // then the receiver starts again
+        if (mute && mute < wait) wait = mute;
+        if (!uxQueueMessagesWaiting(s_q)) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait) + 1);
         ir_rmt_poll();
         while (xQueueReceive(s_q, &m, 0) == pdTRUE)
         {
@@ -97,6 +100,7 @@ static void worker(void *arg)
             idle_since = ir_now_ms();
         }
         ir_core_tick();
+        ir_rmt_poll(); // learning timed out or finished, mute over: stop or start the receiver
         const uint32_t idle = ir_now_ms() - idle_since;
         if (s_pins || idle < LINGER_MS || (ir_pub_busy() && idle < LINGER_MAX_MS)) continue;
         xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -177,7 +181,7 @@ esp_err_t xzg_ir_start(const xzg_ir_config_t *cfg)
     s_q = q;
     if (s_pins)
     {
-        const msg_t m = {.kind = M_WAKE}; // creates the task, which arms the receiver
+        const msg_t m = {.kind = M_WAKE}; // creates the task, which starts the receiver if it has to listen continuously
         if (!post(&m, 0)) return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "transmitter %s, receiver %s, %d presets", tx ? "on" : "off", rx ? "on" : "off", ir_store_count());

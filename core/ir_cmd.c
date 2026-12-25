@@ -15,12 +15,12 @@ static const char *TAG = "ir";
 static xzg_ir_config_t s_cfg;
 static char s_root[64];
 static ir_settings_t s_set = IR_SETTINGS_DEFAULT; // guarded by ir_lock()
-static bool s_tx, s_rx;
+static bool s_tx, s_rx, s_listen;                 // s_listen: value in the last status
 
 typedef struct { ir_code_t code; int id; } job_t;
 static job_t s_job[QUEUE + 1];                    // [0] = being sent
 static int s_jobs;
-static int64_t s_tx_from = -1, s_tx_to = -1;      // last sending, us; s_tx_to = INT64_MAX while it runs
+static int64_t s_tx_to = -1;                      // end of the last sending, us; -1 = none yet, INT64_MAX = running
 
 static ir_code_t s_last, s_learned;
 static int s_sel;                                 // selected preset, 0 = none
@@ -53,6 +53,23 @@ bool ir_core_set_settings(const ir_settings_t *s)
 }
 bool ir_core_tx(void) { return s_tx; }
 bool ir_core_rx(void) { return s_rx; }
+bool ir_core_continuous(void)
+{
+    ir_settings_t s;
+    ir_core_settings(&s);
+    return s_rx && s.rx_pub;
+}
+bool ir_core_wanted(void) { return s_learning || ir_core_continuous(); }
+uint32_t ir_core_mute_ms(void)
+{
+    ir_settings_t s;
+    ir_core_settings(&s);
+    if (!s.mute || s_tx_to < 0) return 0;
+    if (s_tx_to == INT64_MAX) return UINT32_MAX;
+    const int64_t left = s_tx_to + s.mute * 1000 - ir_now_us();
+    return left > 0 ? (uint32_t)((left + 999) / 1000) : 0;
+}
+bool ir_core_listen(void) { return ir_core_wanted() && !ir_core_mute_ms(); }
 bool ir_core_busy(void) { return s_learning; }
 void ir_core_notify(const char *event, const char *json) { if (s_cfg.notify) s_cfg.notify(event, json); }
 
@@ -78,11 +95,12 @@ void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx)
     learn_end();
     for (int i = 0; i <= QUEUE; i++) ir_code_free(&s_job[i].code);
     s_jobs = 0;
-    s_tx_from = s_tx_to = -1;
+    s_tx_to = -1;
     ir_code_free(&s_last);
     ir_code_free(&s_learned);
     s_sel = 0;
     s_draft[0] = 0;
+    s_listen = ir_core_wanted();
     s_err = NULL;
     s_n_sent = s_n_rx = s_n_err = 0;
     s_rate_ms = ir_now_ms();
@@ -100,7 +118,7 @@ void ir_core_status(ir_out_t *o)
 {
 #define B(x) ((x) ? "true" : "false")
     const char *st = s_learning ? "learning" : s_jobs ? "sending" : s_err ? "error" : s_learned.n ? "learned" : "idle";
-    ir_out_fmt(o, "{\"tx\":%s,\"rx\":%s,\"state\":\"%s\",\"preset\":", B(s_tx), B(s_rx), st);
+    ir_out_fmt(o, "{\"tx\":%s,\"rx\":%s,\"listen\":%s,\"state\":\"%s\",\"preset\":", B(s_tx), B(s_rx), B(ir_core_wanted()), st);
     ir_out_str(o, sel_name());
     ir_out_raw(o, ",\"name\":");
     ir_out_str(o, s_draft);
@@ -158,10 +176,13 @@ static void tx_next(void)
         const char *e = s_cfg.blocked && s_cfg.blocked() ? "blocked" : NULL;
         ir_settings_t s;
         ir_core_settings(&s);
-        s_tx_from = ir_now_us();
-        s_tx_to = INT64_MAX;
+        if (!e)
+        {
+            s_tx_to = INT64_MAX; // ir_drv_send() stops the receiver first
+            if (s.mute) s_jn = 0; // learning: what came before the pause is only a part, wait for a new code
+        }
         if (!e && ir_drv_send(&s_job[0].code, s.duty)) return;
-        s_tx_to = ir_now_us();
+        if (!e) s_tx_to = ir_now_us();
         ir_code_free(&s_job[0].code);
         memmove(s_job, s_job + 1, sizeof(job_t) * QUEUE);
         memset(&s_job[QUEUE], 0, sizeof(job_t));
@@ -271,9 +292,8 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
 {
     ir_settings_t s;
     ir_core_settings(&s);
-    if (n < NOISE_MIN) return;
+    if (n < NOISE_MIN || !ir_core_listen()) return; // the second: the receiver should be off
     const int64_t dur = ir_timings_us(t, n);
-    if (s.mute && s_tx_from >= 0 && start + dur > s_tx_from && (s_tx_to == INT64_MAX || start < s_tx_to + s.mute * 1000)) return; // own light
     if (cut)
     {
         if (s_learning) { learn_end(); ir_core_reject("learn", "tooLong"); }
@@ -283,7 +303,7 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
     const ir_code_t c = {.timings = (int32_t *)t, .n = n, .times = 1};
     if (ir_code_check(&c)) return;
     if (s_learning) { learn_frame(t, n, start, dur, s.join); return; }
-    if (!set_last(t, n) || !s.rx_pub) return;
+    if (!set_last(t, n)) return;
     const uint32_t now = ir_now_ms();
     if (now - s_rate_ms >= 1000) { s_rate_ms = now; s_rate_n = 0; }
     if (s_rate_n++ < RX_PER_S) publish_received();
@@ -298,6 +318,11 @@ void ir_core_tick(void)
         const uint32_t now = ir_now_ms();
         if (s_jn) { if (now - s_join_ms >= (uint32_t)s.join + JOIN_WAIT_MS) learn_done(); }
         else if (now - s_learn_ms >= IR_LEARN_MS) { learn_end(); ir_core_reject("learn", "timeout"); }
+    }
+    if (s_listen != ir_core_wanted()) // also a setting changed by another task
+    {
+        s_listen = !s_listen;
+        ir_pub_status();
     }
     ir_pub_tick();
 }

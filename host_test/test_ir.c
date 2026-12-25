@@ -36,6 +36,7 @@ static uint32_t s_ms = 1000;
 static int64_t s_us_add;
 static ir_code_t s_air; // code "being sent"
 static int s_air_n, s_duty;
+static bool s_air_listen; // the receiver may run during this sending
 static bool s_drv_ok = true;
 uint32_t ir_now_ms(void) { return s_ms; }
 int64_t ir_now_us(void) { return s_ms * 1000LL + s_us_add; }
@@ -46,6 +47,7 @@ bool ir_drv_send(const ir_code_t *c, uint8_t duty)
     if (!s_drv_ok) return false;
     ir_code_copy(&s_air, c);
     s_duty = duty;
+    s_air_listen = ir_core_listen();
     s_air_n++;
     return true;
 }
@@ -126,13 +128,16 @@ static void saved(const ir_settings_t *s) { s_saved = *s; s_nsaved++; }
 static void notify(const char *ev, const char *js) { s_nstatus += !strcmp(ev, "ir_status"); }
 void ir_disc_reset(void);
 void ir_pub_reset(void);
+static bool s_cont = true; // listen continuously
 static void boot(bool tx, bool rx)
 {
     const xzg_ir_config_t c = {.tx_pin = tx ? 2 : -1, .rx_pin = rx ? 38 : -1, .root = s_root_, .fs_free = fsfree, .blocked = blocked,
                                .settings = IR_SETTINGS_DEFAULT, .settings_changed = saved, .notify = notify};
+    xzg_ir_config_t c2 = c;
+    c2.settings.rx_pub = s_cont;
     ir_disc_reset();
     ir_pub_reset();
-    ir_core_init(&c, tx, rx);
+    ir_core_init(&c2, tx, rx);
     ir_mqtt_set_io(&MQ);
     ir_disc_set_io(&DI);
 }
@@ -407,15 +412,43 @@ static void t_receive(void)
     OK(s_nreceived == 5 && st("\"received\":8")); // noise
     // own light
     mq("send", "{\"timings\":[9000,-4500,562]}");
-    frame_at(NEC, 67, ir_now_us() + 100);
+    OK(!s_air_listen && ir_core_mute_ms() == UINT32_MAX); // off before the first pulse
+    frame_at(NEC, 67, ir_now_us());
+    mq("send", "{\"timings\":[9000,-4500,562]}"); // waits
     s_ms += 20;
     ir_core_tx_done();
-    frame_at(NEC, 67, ir_now_us() + 49000);
+    OK(!ir_core_listen() && ir_core_mute_ms() == UINT32_MAX); // not between two codes
+    s_ms += 20;
+    ir_core_tx_done();
+    OK(ir_core_mute_ms() == 50 && st("\"listen\":true"));
+    s_ms += 49;
+    OK(!ir_core_listen() && ir_core_mute_ms() == 1);
+    frame_at(NEC, 67, ir_now_us());
     OK(s_nreceived == 5);
-    frame_at(NEC, 67, ir_now_us() + 51000);
+    s_ms += 1;
+    OK(ir_core_listen());
+    frame_at(NEC, 67, ir_now_us());
     OK(s_nreceived == 6);
+    // while learning: the part before the sending is dropped, a new code is learned
+    mq("cmd/learn", "PRESS");
+    frame_at(VEC[1].t, 67, ir_now_us());
+    mq("send", "{\"timings\":[9000,-4500,562]}");
+    OK(!s_air_listen);
+    run(1000);
+    ir_core_tx_done();
+    OK(!ir_core_listen() && st("\"state\":\"learning\""));
+    run(50);
+    OK(ir_core_listen());
+    run(1000);
+    OK(s_nreceived == 6 && st("\"state\":\"learning\""));
+    frame_at(NEC, 67, ir_now_us());
+    run(700);
+    OK(s_nreceived == 7 && st("\"last\":67"));
+    s_nreceived = 6;
+    s_ms += 1500;
     mq("cmd/settings", "{\"irMute\":0}"); // loopback test
     mq("send", "{\"timings\":[9000,-4500,562]}");
+    OK(s_air_listen && !ir_core_mute_ms());
     frame_at(NEC, 67, ir_now_us() + 100);
     OK(s_nreceived == 7);
     ir_core_tx_done();
@@ -425,6 +458,68 @@ static void t_receive(void)
     learn_nec();
     OK(s_nreceived == 8);
     EQ(s_event, "{\"event\":\"learned\",\"n\":67}");
+}
+
+// irRxPub off (default): the receiver runs only while learning
+static void t_listen(void)
+{
+    const ir_settings_t def = IR_SETTINGS_DEFAULT;
+    const char *rx = "homeassistant/infrared/XZG-1A2B/ir_rx/config";
+    OK(!def.rx_pub);
+    s_cont = false;
+    fresh();
+    ir_mqtt_on_connect();
+    run(4000);
+    OK(!ir_core_listen() && live("homeassistant/") == 7 && !*ret(rx)); // also removes one left from before
+    s_nreceived = 0;
+    frame_at(NEC, 67, ir_now_us());
+    ir_core_frame(NEC, 67, ir_now_us(), true);
+    OK(s_nreceived == 0 && st("\"received\":0") && st("\"errors\":0") && st("\"last\":0"));
+    // learned
+    mq("cmd/learn", "PRESS");
+    OK(ir_core_listen());
+    frame_at(NEC, 67, ir_now_us());
+    OK(ir_core_listen()); // more frames may follow
+    run(700);
+    OK(!ir_core_listen() && s_nreceived == 1 && st("\"learned\":true"));
+    // timeout, stopped, too long
+    mq("cmd/learn", "PRESS");
+    run(29000);
+    OK(ir_core_listen());
+    run(1500);
+    OK(!ir_core_listen());
+    EQ(s_event, err("learn", "timeout"));
+    mq("cmd/learn", "PRESS");
+    mq("cmd/learn", "false");
+    OK(!ir_core_listen());
+    mq("cmd/learn", "PRESS");
+    ir_core_frame(NEC, 67, ir_now_us(), true);
+    OK(!ir_core_listen());
+    // switched on and off
+    mq("cmd/settings", "{\"irRxPub\":true}");
+    run(1000);
+    OK(ir_core_listen() && live(rx) == 1 && strstr(ret("XZG/ir/status"), "\"listen\":true"));
+    frame_at(NEC, 67, ir_now_us());
+    OK(s_nreceived == 2);
+    learn_nec();
+    OK(ir_core_listen());
+    mq("cmd/settings", "{\"irRxPub\":false}");
+    run(1000);
+    OK(strstr(ret("XZG/ir/status"), "\"listen\":false") != NULL);
+    OK(!ir_core_listen() && !live(rx) && live("homeassistant/") == 7 && !ir_pub_busy());
+    // switched off while the broker is away, restart
+    mq("cmd/settings", "{\"irRxPub\":true}");
+    run(1000);
+    OK(live(rx) == 1);
+    boot(true, true);
+    ir_mqtt_on_connect();
+    run(4000);
+    OK(!live(rx));
+    // no receiver: the setting changes nothing
+    mq("cmd/settings", "{\"irRxPub\":true}");
+    s_cont = true;
+    boot(true, false);
+    OK(!ir_core_listen());
 }
 
 static void t_learn(void)
@@ -807,7 +902,8 @@ int main(void)
     snprintf(s_dir, sizeof(s_dir), "build/persist");
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
-    t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive(); t_learn(); t_save_button(); t_store(); t_discovery(); t_http();
+    t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
+    t_listen(); t_learn(); t_save_button(); t_store(); t_discovery(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }
