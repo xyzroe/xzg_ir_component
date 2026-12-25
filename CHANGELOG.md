@@ -5,7 +5,7 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - not released yet
 
 First version. Sending and receiving are not yet verified on hardware.
 

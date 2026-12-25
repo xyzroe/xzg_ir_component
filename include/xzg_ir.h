@@ -62,8 +62,9 @@ typedef struct {
 // ESP_ERR_NO_MEM: not enough free heap (CONFIG_XZG_IR_MIN_FREE_HEAP), IR is off but presets work. Other errors: RMT or pin.
 esp_err_t xzg_ir_start(const xzg_ir_config_t *cfg);
 
-// Copies and queues a code, any task. ESP_ERR_INVALID_ARG = bad code, ESP_ERR_INVALID_STATE = no transmitter or blocked,
-// ESP_ERR_NO_MEM = queue full or no memory.
+// Copies and queues a code, any task. ESP_ERR_INVALID_ARG = bad code, ESP_ERR_INVALID_STATE = not started or no transmitter,
+// ESP_ERR_NO_MEM = request queue full or no memory. ESP_OK = queued only: "blocked", "busy" (four codes already wait) and
+// "sendFailed" are found later in the worker task and arrive as an error event (T/ir/event, notify), not as a return value.
 esp_err_t xzg_ir_send(const ir_code_t *code);
 
 // Settings, any task. They apply without a restart.

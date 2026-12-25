@@ -29,13 +29,14 @@ client, web server, settings or pins. The application passes a config struct and
 
 ## ⭐ Features
 
-- Sending of raw codes: up to 1024 timings, carrier 20-60 kHz or none, up to 10 repeats
+- Sending of raw codes: up to 1024 timings, carrier 20-60 kHz or none, up to 10 sends per request
 - Learning, also of codes with several frames (air conditioners); a held key is cut to at most 3 identical frames
 - Up to 24 named presets in 48 KB by default (both configurable) on a filesystem of the application. Files are replaced atomically
   (fsync + rename), so a power cut leaves the old or the new preset
 - MQTT topics for status, presets, received codes, events and commands
-- Home Assistant MQTT discovery: infrared transmitter and receiver, preset select, name, learn / save / delete, status and one button per preset
-- HOMEd custom device definition
+- Home Assistant MQTT discovery: infrared transmitter and receiver, preset select, name, learn / save / delete (delete is disabled by
+  default), status and, with a transmitter, one button per preset
+- HOMEd custom device definition with learning, sending and presets
 - REST `/api/ir/*` for `esp_http_server` with the same commands as MQTT, plus export
 - Status and events for a browser stream (SSE) through a callback
 - Runs with only a transmitter, only a receiver, or no pins at all (presets can still be edited)
@@ -60,7 +61,7 @@ Less RMT memory is used when other drivers occupy it; on the ESP32 this also sho
 
 **Limits**
 
-- 5 s of air time per request, including repeats and pauses.
+- 5 s of air time per request, including all sends and pauses.
 - The receiver module removes the carrier, so its frequency cannot be measured. Correct it in the preset when the remote does not use 38 kHz.
 - Carriers above 60 kHz (Bang & Olufsen, 455 kHz) are refused.
 
@@ -75,7 +76,8 @@ dependencies:
     version: main   # tag, branch or commit
 ```
 
-It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client:
+It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
+(`mqtt_io` and `discovery_io` are shown in [Connecting MQTT](#connecting-mqtt)):
 
 ```c
 #include "xzg_ir.h"
@@ -92,10 +94,10 @@ xzg_ir_config_t cfg = {
 };
 ESP_ERROR_CHECK_WITHOUT_ABORT(xzg_ir_start(&cfg));
 
-ir_http_register(server, NULL);  // the server needs uri_match_fn = httpd_uri_match_wildcard
+ir_http_register(server, NULL);  // NULL = no login check, see REST API below
 ```
 
-Then call `ir_mqtt_on_connect()`, `ir_mqtt_on_data()` and `ir_mqtt_on_ha_birth()` from your MQTT event handler.
+Then connect your MQTT client, see [Connecting MQTT](#connecting-mqtt).
 
 A code, sent to `<base>/ir/send` or `POST /api/ir/send`:
 
@@ -127,13 +129,14 @@ task is permanent, without pins it exists only while there is work. Topics, comm
 [docs/IR_INTERFACES.md](docs/IR_INTERFACES.md).
 
 Discovery needs Home Assistant 2026.8 or newer for the infrared transmitter and receiver (the preset buttons work with older versions)
-and the HOMEd Custom service 2.2.0 or newer.
+and the HOMEd Custom service 2.2.0 or newer (topic `<homed prefix>/custom/ir_<device id in lower case>`). All entities and their
+conditions: [Discovery](docs/IR_INTERFACES.md#discovery).
 
 ## ⚙️ Configuration
 
 | Symbol | Default | Meaning |
 |---|---|---|
-| `XZG_IR` | y | build the component |
+| `XZG_IR` | y | build the component; only offered on chips with RMT (`SOC_RMT_SUPPORTED`) |
 | `XZG_IR_TASK_STACK` | 5120 | stack of the worker task, bytes |
 | `XZG_IR_TASK_PRIO` | 6 | priority of the worker task (1-20) |
 | `XZG_IR_MIN_FREE_HEAP` | 40000 | free internal heap needed to start the IR parts, bytes; below it only the presets work |
@@ -154,13 +157,141 @@ The component does not store them: the application gets `settings_changed()` and
 ## 🔌 Integration API
 
 - `xzg_ir.h`: `xzg_ir_start()`, `xzg_ir_send()`, `xzg_ir_command()` (the command layer of MQTT and HTTP),
-  `xzg_ir_get_settings()` / `xzg_ir_set_settings()`. Callbacks in the config: free space, sending blocked (firmware update),
-  settings changed, browser events
-- `ir_mqtt.h`: `ir_mqtt_set_io()` and `ir_disc_set_io()` take the MQTT client and the discovery settings as function tables;
-  `ir_mqtt_on_connect()`, `ir_mqtt_on_data()` and `ir_mqtt_on_ha_birth()` are called by the application.
-  `ir_mqtt_on_data()` expects complete messages (up to 8192 bytes), larger than the usual client buffer: `ir_mqtt_is_topic()` and
-  `ir_mqtt_reject()` help with the reassembly
+  `xzg_ir_get_settings()` / `xzg_ir_set_settings()`
+- `ir_mqtt.h`: the MQTT client and the discovery settings as function tables, and the calls for your MQTT event handler
 - `ir_http.h`: `ir_http_register()` with an optional hook for the login check
+
+### Config (`xzg_ir_config_t`)
+
+| Field | Meaning |
+|---|---|
+| `tx_pin`, `rx_pin` | GPIO, -1 = not fitted. **0 is GPIO0**: set both |
+| `tx_inverted` | true = LED on at low level |
+| `rx_inverted` | false = usual receiver module, output active low |
+| `root` | preset directory, at most 63 characters; NULL = no presets |
+| `max_presets`, `max_bytes` | 0 = 24 presets, 48 KB |
+| `fs_free` | free bytes of the filesystem; NULL = not checked |
+| `blocked` | true = refuse sending, for example during a firmware update; NULL = never |
+| `settings` | start values, `IR_SETTINGS_DEFAULT` or the stored ones; if one is out of range, all defaults are used |
+| `settings_changed` | store the new settings (command `settings`; not called for `xzg_ir_set_settings()`) |
+| `notify` | browser events `ir_status` and `ir_event` with their JSON |
+
+The struct and the `root` text are copied. The callbacks run in the worker task: keep them short.
+
+### Filesystem
+
+- It must be mounted before `xzg_ir_start()`, support directories and replace an existing file on `rename()`. LittleFS does; SPIFFS
+  (no directories) and FAT (no replacing rename) do not.
+- Only the last directory of `root` is created, its parent must exist: `/persist/ir` needs a filesystem mounted at `/persist`.
+- A preset counts as 512 bytes up to that size, above it in blocks of 4 KB; the sum is limited by `max_bytes`.
+- With `fs_free` set, a save is refused (`noSpace`) when less than 32 KB would stay free.
+
+### Connecting MQTT
+
+The application must
+
+1. publish `<base>/status`: `online` (retained) after connecting and `offline` as retained last will. All entities use it as availability,
+   without it they stay unavailable;
+2. subscribe to `<ha prefix>/status` and call `ir_mqtt_on_ha_birth()` on `online`;
+3. call `ir_mqtt_on_connect()` after every connect;
+4. pass every message to `ir_mqtt_on_data()` **with its retained flag**: retained commands are ignored, otherwise a code would be sent
+   again after each reconnect.
+
+With `esp_mqtt_client`, base topic `XZG`:
+
+```c
+static esp_mqtt_client_handle_t client;
+
+static int pub(const char *topic, const char *data, int len, int qos, int retain)
+{
+    return esp_mqtt_client_publish(client, topic, data, len, qos, retain);
+}
+static int sub(const char *topic, int qos) { return esp_mqtt_client_subscribe_single(client, topic, qos); }
+static const char *base(void) { return "XZG"; }
+static bool on(void) { return true; }
+static const char *device_id(void) { return "XZG-1A2B"; }
+
+static const ir_mqtt_io_t mqtt_io = {.pub = pub, .sub = sub, .base = base};
+static const ir_disc_io_t discovery_io = {.ha_enabled = on, .homed_enabled = on, .device_id = device_id};
+
+static void on_mqtt(void *arg, esp_event_base_t event_base, int32_t id, void *data)
+{
+    const esp_mqtt_event_handle_t ev = data;
+    if (id == MQTT_EVENT_CONNECTED)
+    {
+        esp_mqtt_client_publish(client, "XZG/status", "online", 0, 1, 1);
+        esp_mqtt_client_subscribe_single(client, "homeassistant/status", 0);
+        ir_mqtt_on_connect();
+    }
+    else if (id == MQTT_EVENT_DATA)
+    {
+        if (ev->data_len < ev->total_data_len) // in parts: larger than the client buffer
+        {
+            if (!ev->current_data_offset && !ev->retain) ir_mqtt_reject(ev->topic, ev->topic_len, "tooLong");
+        }
+        else if (ir_mqtt_on_data(ev->topic, ev->topic_len, ev->data, ev->data_len, ev->retain)) return;
+        else if (ev->topic_len == 20 && !memcmp(ev->topic, "homeassistant/status", 20) &&
+                 ev->data_len == 6 && !memcmp(ev->data, "online", 6)) ir_mqtt_on_ha_birth();
+    }
+}
+
+void mqtt_start(void) // after ir_mqtt_set_io(), ir_disc_set_io() and xzg_ir_start()
+{
+    const esp_mqtt_client_config_t cfg = {
+        .broker.address.uri = "mqtt://192.168.1.10",
+        .session.last_will = {.topic = "XZG/status", .msg = "offline", .qos = 1, .retain = 1},
+        .buffer.size = IR_JSON_MAX + 256, // complete messages, no reassembly
+    };
+    client = esp_mqtt_client_init(&cfg);
+    esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, on_mqtt, NULL);
+    esp_mqtt_client_start(client);
+}
+```
+
+`ir_mqtt_on_data()` expects complete messages (up to 8192 bytes). With a smaller client buffer join the parts yourself;
+`ir_mqtt_is_topic()` tells which messages are worth it, `ir_mqtt_reject()` reports a dropped one.
+
+| `ir_mqtt_io_t` | |
+|---|---|
+| `pub` | publish; below 0 = failed, status, presets and discovery are tried again |
+| `sub` | subscribe |
+| `base` | base topic; NULL = `XZG` |
+
+| `ir_disc_io_t` | |
+|---|---|
+| `ha_enabled`, `homed_enabled` | switches; NULL = off |
+| `ha_prefix`, `homed_prefix` | at most 31 characters; NULL or empty = `homeassistant`, `homed` |
+| `device_id` | unique id of the device; NULL = `xzg-ir`, not suitable for two devices |
+| `ha_device` | Home Assistant `dev` block as JSON text from `malloc()`, freed by the component. It must have the device id in `ids`. NULL = id and name only |
+
+Without `ir_disc_set_io()` there is no discovery. The tables are not copied, keep them `static`. The discovery functions are called about
+once per second, so changes apply without a restart.
+
+### Commands from C
+
+```c
+ir_reply_t r;
+if (xzg_ir_command("run", "{\"name\":\"TV power\"}", 19, &r) == ESP_OK)
+{
+    printf("%s: %s\n", r.reason ? r.reason : "ok", r.json ? r.json : "");
+    xzg_ir_reply_free(&r);
+}
+```
+
+With a reply the call waits for the worker task. **Never do that in the MQTT event handler or in a callback of this component**, it can
+block forever; pass `NULL` there, the result then arrives as an event. `xzg_ir_send()` never waits: `ESP_OK` means queued, and `blocked`
+or `busy` arrive as events.
+
+### REST API
+
+- The server needs `uri_match_fn = httpd_uri_match_wildcard` and two free handler slots (`max_uri_handlers`).
+- **Without the `register_uri` hook `/api/ir/*` is open to everyone in the network.** The hook gets both handlers and registers them
+  with your login check around them:
+
+```c
+static const ir_http_hooks_t hooks = {.register_uri = my_register_with_login};
+ir_http_register(server, &hooks);
+```
 
 ### Memory
 

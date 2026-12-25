@@ -6,4 +6,5 @@
 - Run the host tests before sending a change: `sh host_test/run.sh`. Add a test for new logic that does not need hardware. `UPDATE=1 sh host_test/run.sh` writes new golden files: check their diff.
 - Build the example: `cd examples/basic && idf.py set-target esp32s3 && idf.py build` (and `esp32`).
 - Topics, commands and JSON formats are a contract: a change needs an update of [docs/IR_INTERFACES.md](docs/IR_INTERFACES.md).
+- Describe changes that users notice in [CHANGELOG.md](CHANGELOG.md) under `[Unreleased]`.
 - Contributions are licensed under the component license (GPL-3.0).
