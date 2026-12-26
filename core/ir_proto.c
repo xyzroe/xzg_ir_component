@@ -69,6 +69,7 @@ typedef struct {
 #define PW(s, zero, one) zero, s, one, s
 #define ANY PROG(H, D(0), E) // header, bytes, stop
 
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers" // no flags = 0
 static const def_t DEFS[] = {
     // Remote controls: address + command. Of two that fit equally well the first is taken.
     {"NEC", PROG(H, A(8, 0), O_XADDR, C(8, 0), NC(8, 0), E), 9000, 4500, PD(562, 562, 1687), 1080, 380, PERIOD | NECREP},
