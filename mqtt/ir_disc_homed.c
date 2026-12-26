@@ -42,7 +42,9 @@ void ir_homed_device(ir_out_t *o, const ir_disc_ctx_t *c)
     bind(o, c, "irCode", c->rx ? "/ir/received" : NULL, NULL, c->tx ? "/ir/send" : NULL, NULL);
     if (c->rx) { ir_out_raw(o, ","); bind(o, c, "learn", NULL, NULL, "/ir/cmd/learn", NULL); }
     ir_out_raw(o, ",");
-    bind(o, c, "irState", "/ir/status", "{{ json.state }}", NULL, NULL);
+    // HOMEd sends all values when one changes, and its web page takes the first irCode after Learn: no change of the status may
+    // come between the click and the new code, or the old one is shown. So "learning" and its timeout are left out.
+    bind(o, c, "irState", "/ir/status", "{{ _NULL_ if json.state == learning else _NULL_ if json.err == timeout else json.state }}", NULL, NULL);
     ir_out_raw(o, "}}");
 }
 

@@ -282,7 +282,7 @@ static void t_discovery(void)
     fresh();
     ir_mqtt_on_connect(); run(4000);
     boot(true, false); ir_mqtt_on_connect(); run(4000);
-    OK(live(HA) == 2 && !*ret(HA "infrared/XZG-1A2B/ir_rx/config") && !strstr(ret(HOMED), "learn"));
+    OK(live(HA) == 2 && !*ret(HA "infrared/XZG-1A2B/ir_rx/config") && !strstr(ret(HOMED), "\"learn\":"));
     boot(false, false); ir_mqtt_on_connect(); run(4000);
     OK(live(HA) == 0 && live("homed/") == 0 && ir_store_disc() == 0 && !ir_pub_busy());
     // never used: nothing is published and no directory is made
