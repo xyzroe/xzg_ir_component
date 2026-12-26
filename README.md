@@ -107,7 +107,7 @@ Use the component as a git dependency in the `idf_component.yml` of your main co
 dependencies:
   xyzroe/xzg_ir_component:
     git: https://github.com/xyzroe/xzg_ir_component.git
-    version: v0.1.1 # tag, branch or commit
+    version: v0.2.0 # tag, branch or commit
 ```
 
 It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
@@ -340,10 +340,14 @@ ir_http_register(server, &hooks);
 Component archive in `examples/basic` (ESP-IDF v6.1.1, default options, `idf.py size-components`), bytes. The RMT and GPIO drivers of
 ESP-IDF are not included.
 
-| Chip | Flash code | IRAM | Static RAM |
-|---|---|---|---|
-| ESP32 | 21183 | 719 | 780 |
-| ESP32-S3 | 21340 | 699 | 764 |
+| Chip | `XZG_IR_PROTOCOLS` | Flash code | Flash data | IRAM | Static RAM |
+|---|---|---|---|---|---|
+| ESP32 | y | 28491 | 5578 | 733 | 827 |
+| ESP32 | n | 23082 | 353 | 733 | 827 |
+| ESP32-S3 | y | 28622 | 5578 | 713 | 811 |
+| ESP32-S3 | n | 23221 | 353 | 713 | 811 |
+
+The protocols cost 10.6 KB of flash and no static RAM (debug optimisation; about the same with `-Os`).
 
 Heap, calculated from the code: the task stack (5 KB) and, with a receiver, the frame buffers (3.8 KB on the ESP32, 8 KB on the
 ESP32-S3). Requests, codes and discovery messages are allocated while they are processed. Heap use has not been measured on a board yet.

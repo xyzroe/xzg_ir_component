@@ -5,6 +5,8 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 
 - Codes by protocol: `{"protocol":"NEC","address":4,"command":8}` or, for air conditioners, `"data":"<hex>"`, in the same places as raw
