@@ -1037,6 +1037,31 @@ static void t_http(void)
     http("/api/ir/_next", "0");
     EQ(s_stat, "404 Not Found");
     EQ(strstr(http("/api/ir/status", NULL), "\"count\":9") ? "yes" : "no", "yes");
+    // virtual devices
+    static const char *const DV[] = {DEV_REMOTE, DEV_AC, DEV_FAN};
+    for (int i = 0; i < 3; i++) http("/api/ir/dev_save", DV[i]);
+    EQ(s_stat, "200 OK");
+    const int d0 = ir_dev_at(0)->id;
+    char want[1024];
+    snprintf(want, sizeof(want), "[{\"id\":%d,\"kind\":\"remote\",\"name\":\"TV \\\"1\\\"\",\"keys\":[\"power\",\"vol_up\",\"c1\"]},{\"id\":%d,\"kind\":\"ac\",\"name\":\"Bedroom\",\"state\":" DEV_AC_STATE
+             "},{\"id\":%d,\"kind\":\"fan\",\"name\":\"Fan\",\"keys\":[\"off\",\"s1\",\"s2\",\"s3\",\"osc\"],\"state\":" DEV_FAN_STATE "}]", d0, d0 + 1, d0 + 2);
+    EQ(http("/api/ir/devices", NULL), want);
+    setp(&s_event, "", 0);
+    snprintf(uri, sizeof(uri), "/api/ir/device?id=%d", d0 + 1);
+    snprintf(want, sizeof(want), "{\"id\":%d,\"kind\":\"ac\",\"name\":\"Bedroom\",\"roomTopic\":\"zigbee2mqtt/bedroom\",\"roomTpl\":\"{{ value_json.temperature }}\",\"keys\":[{\"k\":\"off\",\"preset\":4},"
+             "{\"k\":\"cool/22/auto/-\",\"preset\":5},{\"k\":\"cool/26/auto/-\",\"preset\":6},{\"k\":\"heat/22/low/-\",\"preset\":7}],\"state\":" DEV_AC_STATE "}", d0 + 1);
+    EQ(http(uri, NULL), want);
+    EQ(http("/api/ir/device?id=999", NULL), err("device", "notFound"));
+    EQ(s_stat, "404 Not Found");
+    EQ(http("/api/ir/device", NULL), err("http", "notFound"));
+    OK(STARTS(http("/api/ir/ac_models", NULL), "[{\"model\":\"") == CONFIG_XZG_IR_CLIMATE);
+    http("/api/ir/ac_identify", "{\"last\":true}");
+    EQ(s_stat, "404 Not Found");
+    snprintf(want, sizeof(want), "{\"dev\":%d,\"on\":true}", d0 + 2);
+    http("/api/ir/set", want);
+    EQ(s_stat, "200 OK");
+    OK(strstr(s_event, "\"on\":true"));
+    drain();
     ir_out_t names = {0}; // every protocol of the codec in one of the two lists
     ir_core_status(&names, false);
     names.p[--names.n] = 0;
@@ -1079,7 +1104,7 @@ int main(void)
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
-    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_http();
+    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

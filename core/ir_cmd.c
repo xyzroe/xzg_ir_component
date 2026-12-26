@@ -75,6 +75,7 @@ uint32_t ir_core_mute_ms(void)
     return left > 0 ? (uint32_t)((left + 999) / 1000) : 0;
 }
 bool ir_core_listen(void) { return ir_core_wanted() && !ir_core_mute_ms(); }
+bool ir_core_sending(void) { return s_jobs; }
 bool ir_core_busy(void) { return s_learning; }
 void ir_core_notify(const char *event, const char *json) { if (s_cfg.notify) s_cfg.notify(event, json); }
 
@@ -167,13 +168,23 @@ static void event(ir_out_t *o)
         ir_core_notify("ir_event", o->p);
     }
 }
+static void state_event(int id, ir_out_t *o)
+{
+    ir_out_fmt(o, "{\"event\":\"state\",\"dev\":%d,\"state\":", id);
+    ir_dev_state(o, ir_dev_id(id));
+    ir_out_raw(o, "}");
+}
+static void error_text(ir_out_t *o, const char *cmd, const char *reason)
+{
+    ir_out_raw(o, "{\"event\":\"error\",\"cmd\":");
+    ir_out_str(o, cmd);
+    ir_out_fmt(o, ",\"reason\":\"%s\"}", reason);
+}
 static void error_json(ir_out_t *o, const char *cmd, const char *reason)
 {
     s_err = reason;
     s_n_err++;
-    ir_out_raw(o, "{\"event\":\"error\",\"cmd\":");
-    ir_out_str(o, cmd);
-    ir_out_fmt(o, ",\"reason\":\"%s\"}", reason);
+    error_text(o, cmd, reason);
 }
 void ir_core_reject(const char *cmd, const char *reason)
 {
@@ -392,7 +403,17 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
     const ir_code_t c = {.timings = (int32_t *)t, .n = n, .times = 1};
     if (ir_code_check(&c)) return;
     if (s_learning) { learn_frame(t, n, start, dur, s.join); return; }
-    if (set_last(t, n)) publish_received(&s_last, rate_ok(RX_PER_S));
+    if (!set_last(t, n)) return;
+    publish_received(&s_last, rate_ok(RX_PER_S));
+    const ir_dev_t *d;
+    for (int i = 0; s_last.proto && (d = ir_dev_at(i)); i++) // somebody used the remote of an air conditioner
+    {
+        if (!ir_dev_received(d->id, s_last.proto)) continue;
+        ir_out_t o = {0};
+        state_event(d->id, &o);
+        event(&o);
+        ir_out_free(&o);
+    }
 }
 
 void ir_core_tick(void)
@@ -585,6 +606,46 @@ static const char *preset_json(int id, const char *ev, ir_out_t *o)
     return NULL;
 }
 
+static const char *dev_send(const char *js, int len, bool press, ir_out_t *o)
+{
+    ir_devset_t q;
+    ir_code_t c[IR_DEV_CODES] = {0};
+    int n = 0;
+    const char *e = ir_json_devset(js, len, &q);
+    if (e) return e;
+    if (!ir_dev_id(q.dev)) return "notFound";
+    if (!s_tx) return "noTx";
+    e = ir_dev_plan(&q, press, c, &n);
+    if (!e && s_jobs + n > QUEUE + 1) e = "busy"; // all or nothing
+    for (int i = 0; !e && i < n; i++)
+    {
+        if (i < n - 1 && (c[i].n & 1) && c[i].n < IR_TIMINGS_MAX) // the next one is another key: pause as between repeats
+        {
+            int32_t *t = realloc(c[i].timings, (c[i].n + 1) * sizeof(*t));
+            if (!t) { e = "noMem"; break; }
+            c[i].timings = t;
+            t[c[i].n++] = -IR_REPEAT_GAP_US;
+        }
+        e = ir_code_check(&c[i]);
+    }
+    for (int i = 0; !e && i < n; i++) e = tx_add(&c[i], 0);
+    for (int i = 0; i < IR_DEV_CODES; i++) ir_code_free(&c[i]);
+    if (e) return e;
+    if (ir_dev_commit(q.dev) || !press) { state_event(q.dev, o); return NULL; }
+    ir_out_fmt(o, "{\"event\":\"sending\",\"dev\":%d,\"k\":", q.dev);
+    ir_out_str(o, q.k);
+    ir_out_raw(o, "}");
+    return NULL;
+}
+
+static const char *dev_save(const char *js, int len, ir_out_t *o)
+{
+    int id = 0;
+    const char *e = ir_dev_save(js, len, &id);
+    if (!e) ir_out_fmt(o, "{\"event\":\"dev_saved\",\"id\":%d}", id);
+    return e;
+}
+
 static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *q, bool obj, ir_out_t *o)
 {
 #define IS(x) (!strcmp(name, x))
@@ -665,6 +726,24 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
         }
         return (e = find(q, &id)) ? e : preset_json(id, "preset", o);
     }
+    if (IS("dev_delete"))
+    {
+        if (!obj && !is_num) return "badJson";
+        if ((e = ir_dev_remove(q->id))) return e;
+        ir_out_fmt(o, "{\"event\":\"dev_deleted\",\"id\":%d}", q->id);
+        return NULL;
+    }
+    if (IS("ac_identify"))
+    {
+        if (!obj) return "badJson";
+        const bool last = q->has & IR_H_LAST;
+        if (last && !s_last.n) return "noLast";
+        if (!last && !q->code.proto) return "badCode";
+        ir_out_raw(o, "{\"event\":\"identified\",\"models\":");
+        ir_dev_identify(o, last ? s_last.proto : q->code.proto);
+        ir_out_raw(o, "}");
+        return NULL;
+    }
     if (IS("select")) return do_select(js, len, q, obj, o);
     if (IS("name"))
     {
@@ -689,6 +768,29 @@ const char *ir_core_exec(const char *name, const char *js, int len, bool async, 
         const ir_preset_t *p = NULL;
         if (!strcmp(name, "status")) { ir_core_status(o, true); return NULL; }
         if (!strcmp(name, "presets")) { ir_core_presets(o); return NULL; }
+        if (!strcmp(name, "devices")) { ir_dev_list(o, true); return NULL; }
+        if (!strcmp(name, "ac_models")) { ir_dev_models(o); return NULL; }
+        if (!strcmp(name, "device")) // the file, with the state
+        {
+            int id = 0;
+            char file[16];
+            size_t n;
+            const ir_dev_t *d = ir_json_int(js, len, &id) ? ir_dev_id(id) : NULL;
+            snprintf(file, sizeof(file), "d%u.json", (unsigned)(uint16_t)id);
+            char *b = d ? ir_store_read(file, 0, &n) : NULL;
+            if (!b)
+            {
+                error_text(o, name, d ? "noStorage" : "notFound");
+                return d ? "noStorage" : "notFound";
+            }
+            ir_out_mem(o, b, d->kind == IR_DEV_REMOTE ? n : n - 1);
+            free(b);
+            if (d->kind == IR_DEV_REMOTE) return NULL;
+            ir_out_raw(o, ",\"state\":");
+            ir_dev_state(o, d);
+            ir_out_raw(o, "}");
+            return NULL;
+        }
         if (!strcmp(name, "settings") && !len) return do_settings(NULL, 0, false, o);
         if (!strcmp(name, "_next")) // export: the next readable preset after this id
         {
@@ -701,8 +803,10 @@ const char *ir_core_exec(const char *name, const char *js, int len, bool async, 
         }
     }
     const char *e;
-    const bool get = !strcmp(name, "get");
+    const bool get = !strcmp(name, "get") || !strcmp(name, "ac_identify"), press = !strcmp(name, "press");
     if (!strcmp(name, "settings")) e = do_settings(js, len, true, o);
+    else if (press || !strcmp(name, "set")) e = dev_send(js, len, press, o);
+    else if (!strcmp(name, "dev_save")) e = dev_save(js, len, o);
     else
     {
         ir_req_t q = {0};

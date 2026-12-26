@@ -24,19 +24,19 @@ static uint16_t *s_clear;
 static int s_nclear;
 static unsigned s_disc;
 
-static uint32_t cost(uint32_t size) { return size <= 512 ? 512 : (size + 4095) / 4096 * 4096; }
+uint32_t ir_store_cost(uint32_t size) { return !size ? 0 : size <= 512 ? 512 : (size + 4095) / 4096 * 4096; }
 
-static char *read_file(const char *path, size_t *len)
+static char *read_file(const char *path, size_t head, size_t *len)
 {
     struct stat st;
     if (stat(path, &st) || st.st_size <= 0 || st.st_size > FILE_MAX) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    char *b = malloc(st.st_size + 1);
+    char *b = malloc(head + st.st_size + 1);
     if (b)
     {
-        *len = fread(b, 1, st.st_size, f);
-        b[*len] = 0;
+        *len = fread(b + head, 1, st.st_size, f);
+        b[head + *len] = 0;
     }
     fclose(f);
     return b;
@@ -92,7 +92,7 @@ static bool index_load(void)
     int next, used = 0;
     unsigned disc;
     snprintf(path, sizeof(path), "%s/index.json", s_root);
-    char *b = read_file(path, &len);
+    char *b = read_file(path, 0, &len);
     if (!b) return false;
     const bool ok = sscanf(b, "{\"next\":%d,\"disc\":%u,\"clear\":[%n", &next, &disc, &used) == 2 && used && next > 0 && next <= 65536 && b[len - 1] == '}';
     if (ok)
@@ -140,7 +140,7 @@ static const char *read_preset(int id, ir_req_t *q, uint32_t *size)
     char path[PATH_MAX_];
     size_t len;
     path_of(id, path);
-    char *b = read_file(path, &len);
+    char *b = read_file(path, 0, &len);
     memset(q, 0, sizeof(*q));
     if (!b) return "noStorage";
     const char *e = ir_json_req(b, len, q);
@@ -175,6 +175,7 @@ void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_fr
     DIR *d = opendir(s_root);
     if (!d) return; // never used, or no filesystem: ir_store_ready()
     const bool idx = index_load();
+    bool devs = false;
     struct dirent *e;
     while ((e = readdir(d)))
     {
@@ -185,6 +186,12 @@ void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_fr
         {
             snprintf(path, sizeof(path), "%s/%.24s", s_root, e->d_name);
             unlink(path);
+            continue;
+        }
+        if (sscanf(e->d_name, "d%5d.json%n", &id, &end) == 1 && end == (int)l && id > 0 && id < 65536) // read by ir_dev_open()
+        {
+            if (id >= s_next) s_next = id + 1;
+            devs = true;
             continue;
         }
         if (sscanf(e->d_name, "%5d.json%n", &id, &end) != 1 || end != (int)l || id < 1 || id > 65535) continue;
@@ -211,7 +218,7 @@ void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_fr
         ir_req_free(&q);
     }
     closedir(d);
-    if (!idx && s_n)
+    if (!idx && (s_n || devs))
     {
         ESP_LOGW(TAG, "index rebuilt, %d presets", s_n);
         s_disc = IR_DISC_HA | IR_DISC_HOMED; // unknown: assume announced
@@ -252,11 +259,41 @@ ir_preset_t *ir_store_name(const char *name)
 }
 uint32_t ir_store_bytes(void)
 {
-    uint32_t b = 0;
-    for (int i = 0; i < s_n; i++) b += cost(s_p[i].size);
+    uint32_t b = ir_dev_bytes();
+    for (int i = 0; i < s_n; i++) b += ir_store_cost(s_p[i].size);
     return b;
 }
 int ir_store_next_id(void) { return s_next; }
+bool ir_store_room(uint32_t size, uint32_t was)
+{
+    return ir_store_bytes() - ir_store_cost(was) + ir_store_cost(size) <= s_max_bytes && (!s_free || s_free() >= RESERVE + ir_store_cost(size));
+}
+const char *ir_store_new_id(void)
+{
+    if (s_next > 65535) return "noSpace";
+    s_next++; // on flash before the file: the id is used up even if the power goes now
+    return index_save();
+}
+
+static void file_path(const char *file, char out[PATH_MAX_]) { snprintf(out, PATH_MAX_, "%s/%s", s_root, file); }
+char *ir_store_read(const char *file, size_t head, size_t *len)
+{
+    char path[PATH_MAX_];
+    file_path(file, path);
+    return s_root[0] ? read_file(path, head, len) : NULL;
+}
+const char *ir_store_write(const char *file, const char *data, size_t len)
+{
+    char path[PATH_MAX_];
+    file_path(file, path);
+    return s_root[0] ? write_file(path, data, len) : "noStorage";
+}
+void ir_store_unlink(const char *file)
+{
+    char path[PATH_MAX_];
+    file_path(file, path);
+    unlink(path);
+}
 
 const char *ir_store_load(int id, ir_code_t *c)
 {
@@ -297,18 +334,17 @@ const char *ir_store_put(int *id, const char *name, const ir_code_t *c)
     if (!e && p)
     {
         size_t len = 0;
-        char *old = read_file(path, &len);
+        char *old = read_file(path, 0, &len);
         const bool equal = old && len == o.n && !memcmp(old, o.p, len);
         free(old);
         if (equal) { ir_out_free(&o); return NULL; }
     }
-    if (!e && (ir_store_bytes() - (p ? cost(p->size) : 0) + cost(o.n) > s_max_bytes || (s_free && s_free() < RESERVE + cost(o.n)))) e = "noSpace";
+    if (!e && !ir_store_room(o.n, p ? p->size : 0)) e = "noSpace";
     char *nm = e || create ? NULL : strdup(name);
     if (!e && !create && !nm) e = "noMem";
     if (!e && create)
     {
-        s_next++; // on flash before the file: the id is used up even if the power goes now
-        e = index_save();
+        e = ir_store_new_id();
         if (!e && !(p = insert(nid, name))) e = "noMem";
         if (!e && (e = write_file(path, o.p, o.n)))
         {
