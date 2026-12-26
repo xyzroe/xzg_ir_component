@@ -5,6 +5,31 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Added
+
+- Virtual devices: remotes, air conditioners and fans made of codes. At most 16, one file each. They are added and changed over REST
+  (`dev_save`, `dev_delete`) and used over REST and MQTT (`press`, `set`, `<base>/ir/dev/<id>/...`), with a retained state.
+- Home Assistant: one device per virtual device with buttons, `climate` or `fan`. HOMEd: one device definition per virtual device.
+- Models of 33 air conditioners (`CONFIG_XZG_IR_CLIMATE`, default on): mode, temperature, fan and swing instead of one code per state.
+  `ac_identify` finds the model of a scanned code, `GET /api/ir/ac_models` lists them. While listening the state follows the real remote.
+
+### Changed
+
+- **The preset entities are gone from Home Assistant and HOMEd** (select, name, learn, save, delete, one button per preset). Their
+  retained configs are removed once after the update. The presets stay; make a remote with them to get buttons again.
+- **Over MQTT presets and devices cannot be changed any more**: `save`, `rename`, `delete`, `dev_save` and `dev_delete` answer `webOnly`.
+- Removed what only the old entities used: the commands `select` and `name`, `save` and `delete` without an object or id, the status
+  fields `preset` and `name`, `IR_NEW_PRESET`.
+- 40 ms pause after each sent code: two commands in a row could run together to one signal.
+
+### Fixed
+
+- Repeat frames of a held NEC key were never reported on a board (`"repeat":true`).
+- Codes with a single mark and a long space at the start (`SamsungAc`, `DaikinArc`) were received without it and not recognised.
+- HOMEd showed the previous code after *Learn*.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

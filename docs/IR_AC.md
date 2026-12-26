@@ -40,7 +40,9 @@ Every model is one row of a table: where the fields are, which codes they have, 
 | `Ballu` | `Ballu` | all | 16-32 | auto low medium high | v h both | capture |
 
 "capture": at least one frame that was recorded from the remote of a real unit is read correctly. "beta": only frames of another encoder were at hand.
-None of the models was tried on a unit by this project yet.
+None of the models was tried on a unit by this project yet. On an ESP32 each was sent with the own LED and learned again: 29 of 33 gave the right model and state.
+The frames of `Panasonic`, `Hitachi`, `HitachiAc344` and `HitachiAc424` are longer than the 384 timings an ESP32 can receive: these models can be used, but not scanned.
+While listening (`irRxPub`) the state follows the real remote only when its frame arrives in one piece. With `irIdle` 10 that fails for `Gree`, `Kelvinator` and `Daikin*` (`Gree` works with 25, but `Mitsubishi` then does not).
 
 ## Notes
 
