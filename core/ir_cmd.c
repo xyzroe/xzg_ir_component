@@ -8,6 +8,9 @@
 static const char *TAG = "ir";
 #define QUEUE 4            // codes waiting behind the one being sent
 #define NOISE_MIN 6        // shorter frames are noise (or NEC repeat marks)
+// A single mark (IR_LEAD_US) belongs to the next code after a space of at most LEAD_GAP_US, when that has LEAD_MIN timings:
+#define LEAD_GAP_US 40000
+#define LEAD_MIN 64        // SamsungAc and DaikinArc begin with one mark and a space longer than irIdle
 #define RX_PER_S 5         // published codes per second
 #define REPEATS_PER_S 3    // ... of them repeat frames of a held key: leave room for another key
 #define REPEAT_MS 200      // longest time from a code to its repeat frame
@@ -37,6 +40,9 @@ static uint32_t s_learn_ms, s_join_ms;            // start; time of the last joi
 static int32_t *s_j;                              // joined frames
 static int s_jn, s_jprev, s_jsame;                // count, start of the last frame in it, identical frames in a row
 static int64_t s_jend;                            // us, end of the last mark
+
+static int32_t s_lead;                            // single mark received last, 0 = none
+static int64_t s_lead_end;
 
 static uint32_t s_rate_ms;
 static int s_rate_n;
@@ -104,6 +110,7 @@ void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx)
     ir_code_free(&s_last);
     s_match = 0;
     s_learned = false;
+    s_lead = 0;
     s_listen = ir_core_wanted();
     s_err = NULL;
     s_n_sent = s_n_rx = s_n_err = 0;
@@ -384,6 +391,20 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
     ir_settings_t s;
     ir_core_settings(&s);
     if (!ir_core_listen()) return; // the receiver should be off
+    const int64_t space = start - s_lead_end;
+    const int32_t lead = s_lead;
+    s_lead = n == 1 && !cut && t[0] >= IR_LEAD_US ? t[0] : 0;
+    if (s_lead) s_lead_end = start + s_lead;
+    int32_t *all = lead && n >= LEAD_MIN && space > 0 && space < LEAD_GAP_US ? malloc((n + 2) * sizeof(*all)) : NULL;
+    if (all)
+    {
+        all[0] = lead;
+        all[1] = -(int32_t)space;
+        memcpy(all + 2, t, n * sizeof(*t));
+        ir_core_frame(all, n + 2, start - space - lead, cut);
+        free(all);
+        return;
+    }
     if (n < NOISE_MIN) { if (!cut && !s_learning) repeat_frame(t, n); return; }
     const int64_t dur = ir_timings_us(t, n);
     if (cut)

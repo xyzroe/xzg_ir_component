@@ -614,6 +614,33 @@ static void t_save_last(void)
     EQ(mq("cmd/save", "{\"name\":\"Third\",\"last\":true}"), "{\"event\":\"saved\",\"id\":2,\"name\":\"Third\"}");
 }
 
+static void t_lead(void) // a mark and a long space in front of a code: two frames for the receiver
+{
+    int32_t t[101];
+    const int32_t m = 690, noise = 200;
+    for (int i = 0; i < 101; i++) t[i] = i & 1 ? -500 - i : 600;
+    const int64_t d = ir_timings_us(t, 101);
+    for (int learned = 0; learned < 2; learned++)
+    {
+        fresh();
+        ir_mqtt_on_connect();
+#define LEAD(mark, space, n, last) \
+        do { \
+            if (learned) mq("cmd/learn", ""); \
+            const int64_t t0 = ir_now_us(); \
+            frame_at(mark, 1, t0); \
+            frame_at(t, n, t0 + *(mark) + (space)); \
+            run(d / 1000 + 1000); \
+            OK(st("\"last\":" #last)); \
+        } while (0)
+        LEAD(&m, 17844, 101, 103);
+        OK(strstr(mq("cmd/get", "{\"last\":true}"), "\"timings\":[690,-17844,600,") != NULL);
+        LEAD(&m, 45000, 101, 101);
+        LEAD(&noise, 17844, 101, 101);
+        LEAD(&m, 17844, 41, 41); // a TV remote after a stray pulse
+    }
+}
+
 static void jitter(int32_t *out, const int32_t *t, int n, int pct)
 {
     for (int i = 0; i < n; i++) out[i] = t[i] + t[i] / 100 * (rand() % (2 * pct + 1) - pct);
@@ -1082,7 +1109,8 @@ int main(void)
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
-    t_listen(); t_learn(); t_save_last(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
+    t_listen(); t_learn(); t_save_last();
+    t_lead(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

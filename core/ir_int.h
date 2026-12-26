@@ -44,6 +44,7 @@ bool ir_frames_equal(const int32_t *a, int na, const int32_t *b, int nb);
 int ir_symbols_to_timings(const uint32_t *sym, int nsym, int32_t *out, int max);
 // timings -> RMT words, piece by piece, used by the encoder callback
 #define IR_PIECE_US 32767
+#define IR_LEAD_US 500                                     // a frame of one or two marks is only noise when it starts shorter
 typedef struct { const ir_code_t *c; int i, rep; int32_t rem; bool on, gap; } ir_gen_t;
 void ir_gen_init(ir_gen_t *g, const ir_code_t *c);
 bool ir_gen_half(ir_gen_t *g, uint32_t *half);            // false = finished
