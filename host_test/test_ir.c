@@ -7,8 +7,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../core/ir_dev.h"
 #include "../mqtt/ir_disc.h"
 #include "ir_http.h"
+#include "devices.h"
 #include "vectors.h"
 
 static int s_fail, s_ok;
@@ -51,8 +53,10 @@ bool ir_drv_send(const ir_code_t *c, uint8_t duty)
     s_air_n++;
     return true;
 }
+static char s_posted[IR_JSON_MAX + 64]; // last command: "name json" or "name !reject"
 bool ir_post_cmd(const char *name, const char *js, int len, const char *reject)
 {
+    snprintf(s_posted, sizeof(s_posted), "%s %s%.*s", name, reject ? "!" : "", reject ? (int)strlen(reject) : len, reject ? reject : js ? js : "");
     if (reject) { ir_core_reject(name, reject); return true; }
     ir_out_t o = {0};
     ir_core_exec(name, js, len, true, &o);
@@ -90,7 +94,7 @@ static int b_pub(const char *t, const char *d, int n, int qos, int retain)
     setp(&s_ret[i].d, d, n);
     return 0;
 }
-static int b_sub(const char *t, int qos) { s_subs++; OK(!strcmp(t, "XZG/ir/send") || !strcmp(t, "XZG/ir/cmd/+")); return 0; }
+static int b_sub(const char *t, int qos) { s_subs++; OK(!strcmp(t, "XZG/ir/send") || !strcmp(t, "XZG/ir/cmd/+") || !strncmp(t, "XZG/ir/dev/+/", 13)); return 0; }
 static const char *b_base(void) { return "XZG"; }
 static const char *ret(const char *t)
 {
@@ -162,7 +166,8 @@ static const char *mq(const char *leaf, const char *data) // -> event
     char t[64];
     snprintf(t, sizeof(t), "XZG/ir/%s", leaf);
     setp(&s_event, "", 0);
-    OK(ir_mqtt_on_data(t, strlen(t), data, strlen(data), false));
+    if (!strncmp(leaf, "cmd/", 4)) ir_post_cmd(leaf + 4, data, strlen(data), NULL); // also commands that MQTT refuses
+    else OK(ir_mqtt_on_data(t, strlen(t), data, strlen(data), false));
     return s_event;
 }
 static const char *err(const char *cmd, const char *reason)
@@ -937,90 +942,8 @@ static void t_store(void)
     EQ(mq("send", "{\"timings\":[1]}"), "{\"event\":\"sending\"}");
 }
 
-#define HA "homeassistant/"
-static void t_discovery(void)
-{
-    char t[96];
-    fresh();
-    OK(live("") == 0);
-    ir_mqtt_on_connect();
-    mq("cmd/save", "{\"name\":\"TV power\",\"timings\":[9000,-4500,562]}");
-    mq("cmd/save", "{\"name\":\"Fan \\\"1\\\"\",\"timings\":[9000,-4500,562]}");
-    const int before = s_pubs;
-    run(1000);
-    OK(s_pubs - before <= 5 + 4); // 5 configs per second + status / list
-    run(4000);
-    static const char *const f[] = {"infrared/ir_tx", "infrared/ir_rx", "select/ir_preset", "text/ir_name", "button/ir_learn", "button/ir_save",
-                                    "button/ir_delete", "sensor/ir_state", "button/ir_p1", "button/ir_p2"};
-    for (int i = 0; i < 10; i++)
-    {
-        char comp[16], g[40];
-        const char *s = strchr(f[i], '/');
-        snprintf(comp, sizeof(comp), "%.*s", (int)(s - f[i]), f[i]);
-        snprintf(t, sizeof(t), HA "%s/XZG-1A2B/%s/config", comp, s + 1);
-        snprintf(g, sizeof(g), "ha_%s.json", s + 1);
-        golden(g, ret(t));
-    }
-    golden("homed.json", ret("homed/custom/ir_xzg-1a2b"));
-    golden("status.json", ret("XZG/ir/status")); // without the lists of protocols
-    golden("presets.json", ret("XZG/ir/presets"));
-    OK(live(HA) == 10 && ir_store_disc() == 3);
-    // delete while the broker is away, restart, connect: no dead entity
-    s_online = false;
-    mq("cmd/delete", "1");
-    run(3000);
-    boot(true, true);
-    OK(ir_store_clear_id() == 1);
-    s_online = true;
-    ir_mqtt_on_connect();
-    run(5000);
-    EQ(ret(HA "button/XZG-1A2B/ir_p1/config"), "");
-    OK(ir_store_clear_id() == 0 && live(HA) == 9 && !strstr(ret("homed/custom/ir_xzg-1a2b"), "TV power") && !strstr(ret(HA "select/XZG-1A2B/ir_preset/config"), "TV power"));
-    // birth message after a wiped broker
-    broker_wipe();
-    ir_mqtt_on_ha_birth();
-    run(3000);
-    OK(live(HA) == 9);
-    // the new option is announced before the status that uses it
-    mq("cmd/save", "{\"name\":\"Zed\",\"timings\":[1]}");
-    mq("cmd/select", "Zed");
-    s_online = false;
-    run(100);
-    s_online = true;
-    for (int i = 0; i < 60; i++)
-    {
-        run(50);
-        const char *s = ret("XZG/ir/status"), *o = ret(HA "select/XZG-1A2B/ir_preset/config");
-        if (s && strstr(s, "\"preset\":\"Zed\"")) OK(o && strstr(o, "\"Zed\""));
-    }
-    OK(strstr(ret("XZG/ir/status"), "\"preset\":\"Zed\"") != NULL);
-    // other prefix, then switched off
-    s_hap = "ha2";
-    run(8000);
-    OK(live(HA) == 0 && live("ha2/") == 10);
-    s_ha = s_homed = false;
-    run(4000);
-    OK(live("ha2/") == 0 && live("homed/") == 0 && ir_store_disc() == 0);
-    s_ha = s_homed = true;
-    run(4000);
-    OK(live("ha2/") == 10 && live("homed/") == 1);
-    // receiver removed, then both pins
-    s_hap = "homeassistant";
-    broker_wipe();
-    boot(true, true); ir_mqtt_on_connect(); run(4000);
-    boot(true, false); ir_mqtt_on_connect(); run(4000);
-    OK(live(HA) == 7 && !*ret(HA "infrared/XZG-1A2B/ir_rx/config") && !strstr(ret("homed/custom/ir_xzg-1a2b"), "learn"));
-    boot(false, false); ir_mqtt_on_connect(); run(4000);
-    OK(live(HA) == 0 && live("homed/") == 0 && ir_store_disc() == 0 && !ir_pub_busy());
-    // never used: nothing is published and no directory is made
-    fresh();
-    boot(false, false);
-    const int n = s_pubs;
-    ir_mqtt_on_connect();
-    run(3000);
-    struct stat sb;
-    OK(s_pubs == n && !ir_pub_busy() && stat(s_root_, &sb) != 0);
-}
+#include "test_disc.h"
+#include "test_dev.h"
 
 // ---- HTTP ----
 static httpd_uri_t s_get, s_post;
@@ -1156,7 +1079,7 @@ int main(void)
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
-    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_http();
+    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

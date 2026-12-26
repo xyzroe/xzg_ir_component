@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "ir_int.h"
+#include "ir_dev.h"
 
 // ---- writer ----
 void ir_out_mem(ir_out_t *o, const char *s, size_t n)
@@ -68,6 +68,18 @@ void ir_out_code(ir_out_t *o, const ir_code_t *c, bool received)
     ir_out_fmt(o, "\"modulation\":%lu", (unsigned long)c->modulation);
     if (c->proto) ir_out_proto(o, c->proto);
     if (!received) ir_out_fmt(o, ",\"times\":%u", c->times ? c->times : 1);
+}
+const char *const ir_ac_modes[] = {"off", "auto", "cool", "heat", "dry", "fan_only", NULL};
+const char *const ir_ac_fans[] = {"auto", "quiet", "low", "medium_low", "medium", "medium_high", "high", "turbo", NULL};
+const char *const ir_ac_swings[] = {"off", "vertical", "horizontal", "both", NULL};
+const char *const ir_dev_kinds[] = {"remote", "ac", "fan", NULL};
+void ir_out_words(ir_out_t *o, const char *const *words, unsigned mask)
+{
+    const char *sep = "[";
+    if (!mask) ir_out_raw(o, sep);
+    for (int i = 0; words[i]; i++)
+        if (mask & 1u << i) { ir_out_raw(o, sep); ir_out_str(o, words[i]); sep = ","; }
+    ir_out_raw(o, "]");
 }
 void ir_out_free(ir_out_t *o) { free(o->p); memset(o, 0, sizeof(*o)); }
 

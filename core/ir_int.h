@@ -27,6 +27,7 @@ void ir_out_fmt(ir_out_t *o, const char *fmt, ...) __attribute__((format(printf,
 // received: all that is known, "timings":[..],"modulation":..[,"protocol":..]; else the stored form with "times", timings only when raw
 void ir_out_code(ir_out_t *o, const ir_code_t *c, bool received);
 void ir_out_proto(ir_out_t *o, const ir_proto_t *p);      // ,"protocol":..,"address":..,"command":.. or "data":".."
+void ir_out_words(ir_out_t *o, const char *const *words, unsigned mask); // ["cool","dry"]: word n for bit n
 void ir_out_free(ir_out_t *o);
 
 // ---- codes: inside the component every code has timings; proto says what they mean ----
@@ -77,7 +78,7 @@ typedef struct {
     bool ha;                         // config to send
     char *name;
 } ir_preset_t;
-enum { IR_DISC_HA = 1, IR_DISC_HOMED = 2 };
+enum { IR_DISC_HA = 1, IR_DISC_HOMED = 2, IR_DISC_CLEAN = 4 }; // CLEAN: no configs of version 0.2 and older are left
 void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_free)(void));
 void ir_store_close(void);                                 // host tests: forget everything
 bool ir_store_ready(void);
@@ -123,6 +124,8 @@ void ir_pub_event(const char *json, size_t n);
 void ir_pub_received(const char *json, size_t n);
 void ir_pub_status(void);                                  // changed: sent by the tick, also to the browser
 void ir_pub_presets(int id);                               // list changed; id = preset whose name changed or 0
+void ir_pub_dev(int id, bool removed);                     // device list changed; id = saved device or 0; removed: it lost keys or changed its kind
+void ir_pub_dev_state(int id);
 void ir_pub_tick(void);
 bool ir_pub_busy(void);
 

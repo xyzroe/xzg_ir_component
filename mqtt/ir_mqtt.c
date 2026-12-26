@@ -94,6 +94,8 @@ void ir_pub_presets(int id)
     s_presets = true;
     ir_disc_changed(id);
 }
+void ir_pub_dev(int id, bool removed) {}
+void ir_pub_dev_state(int id) {}
 bool ir_pub_busy(void) { return s_status_sse || (s_up && (s_status || s_presets || ir_disc_pending())); }
 
 void ir_pub_tick(void)

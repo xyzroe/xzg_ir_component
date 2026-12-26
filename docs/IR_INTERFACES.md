@@ -34,6 +34,46 @@ One format for MQTT, HTTP, preset files and export. A code is raw or a protocol 
 - `preset`, `name`: the preset with this code, see [Matching](#matching).
 - `send` takes such an object as it is and sends its `timings`. `save` refuses a code with both `timings` and `protocol` (`badCode`).
 
+## Virtual devices
+A remote, an air conditioner or a fan made of codes. They are added and changed only over HTTP (the web page), used over HTTP and MQTT.
+One device is one file `d<id>.json` next to the presets, at most 8192 bytes, and counts in `maxBytes`. At most 16 devices with 64 keys each.
+Ids are shared with the presets and are never used again.
+```json
+{"id":31,"kind":"remote","name":"TV","tpl":"tv","keys":[
+  {"k":"power","code":{"protocol":"NEC","address":4,"command":8}},
+  {"k":"c1","name":"Netflix","ic":"star","preset":9}]}
+{"id":32,"kind":"ac","name":"Bedroom","model":"Coolix","base":{"protocol":"Coolix","data":"B21FC8"},
+ "roomTopic":"zigbee2mqtt/bedroom","roomTpl":"{{ value_json.temperature }}"}
+{"id":33,"kind":"ac","name":"Office","keys":[{"k":"off","preset":11},{"k":"cool/23/auto/-","preset":12}]}
+{"id":34,"kind":"fan","name":"Fan","keys":[{"k":"power","code":{}},{"k":"s1","code":{}},{"k":"s2","code":{}},{"k":"osc","code":{}}]}
+```
+(`{}` stands for a code.)
+- `name`: like a preset name, but two devices may have the same.
+- `keys`: `k` unique in the device, 1-16 characters `a-z` `0-9` `_`; `name` (optional) 1-32 characters. Each key has either `code`, a [protocol code](#protocol) (raw is refused with `badCode`), or `preset`, the id of a preset. That a preset exists is checked when the key is used (`notFound`).
+- `tpl` (device) and `ic` (key): up to 16 characters `a-z` `0-9` `_` `-` for the web page. The component only keeps them.
+- Unknown keys of the JSON are dropped.
+- **Fan**: `s1` ... `s12` are the speeds, without gaps, at least one. `off` switches it off, `power` toggles, one of the two is needed; `osc` toggles the oscillation. Other keys are plain buttons.
+- **Air conditioner with a `model`** (a name of `ac_models`): no `keys`. `base` (optional) is a code scanned from the remote of the unit; it gives the bits that the model does not know.
+- **Air conditioner without `model`** = learned: each key is a whole state, `off` or `<mode>/<temperature>/<fan>/<swing>`, `-` for a part that the unit does not have. What it can do follows from its keys. The nearest key is sent: the mode must fit, then fan, swing and temperature count in this order; the state takes the values of that key. No key of this mode: `notLearned`.
+- `roomTopic` and `roomTpl` (up to 128 characters each, only `ac`) go into the Home Assistant config as current temperature, nothing else uses them.
+
+Words: mode `off` `auto` `cool` `heat` `dry` `fan_only`; fan `auto` `quiet` `low` `medium_low` `medium` `medium_high` `high` `turbo`; swing `off` `vertical` `horizontal` `both`.
+
+### State
+```json
+{"mode":"off","last":"cool","temp":23,"fan":"auto","swing":"off"}
+{"on":false,"speed":2,"osc":false}
+```
+First an `ac`, then a `fan`; a `remote` has none. Assumed: what was sent last, or received from the same `model` while `irRxPub` is on. `last` is the mode, `speed` the speed for `"on":true`. `temp`, `fan`, `swing` are missing when the device has no such control. States are written to flash 5 s after the last change, not while sending.
+
+### Air conditioner models
+`GET /api/ir/ac_models`, `[]` when built without `CONFIG_XZG_IR_CLIMATE`:
+```json
+[{"model":"Coolix","protocol":"Coolix","beta":false,
+  "caps":{"modes":["off","auto","cool","heat","dry"],"fans":["auto","low","medium","high"],"swings":[],"tmin":17,"tmax":30,"step":1}}]
+```
+`beta`: never checked against a frame of a real unit. `tmin` and `tmax` 0: no temperature. `step`: 1 or 0.5.
+
 ## MQTT
 | Topic | Dir | Retained | Content |
 |---|---|---|---|
@@ -41,10 +81,15 @@ One format for MQTT, HTTP, preset files and export. A code is raw or a protocol 
 | `T/ir/presets` | out | yes | `[{"id":3,"name":"TV power","n":68,"modulation":38000,"times":1}]`; protocol codes also have `protocol` and, without `data`, `address` and `command` |
 | `T/ir/received` | out | no | a [received](#received) code |
 | `T/ir/event` | out | no | result of each command |
+| `T/ir/devices` | out | yes | `[{"id":31,"kind":"remote","name":"TV","keys":["power","c1"]}]`, `ac` without `keys` |
+| `T/ir/dev/<id>/state` | out | yes | a [state](#state), not for a remote |
 | `T/ir/send` | in | - | a code |
 | `T/ir/cmd/<name>` | in | - | a command |
+| `T/ir/dev/<id>/press` | in | - | id of a key, plain text: command `press` |
+| `T/ir/dev/<id>/set` | in | - | JSON: command `set` without `dev` |
+| `T/ir/dev/<id>/set/<field>` | in | - | plain value of one field, `cool`, `23.5`, `true` |
 
-Subscriptions: `T/ir/send`, `T/ir/cmd/+`. Retained incoming messages are ignored. These topics and the subscriptions use QoS 0.
+Subscriptions: `T/ir/send`, `T/ir/cmd/+`, `T/ir/dev/+/press`, `T/ir/dev/+/set`, `T/ir/dev/+/set/+`. Retained incoming messages are ignored. These topics and the subscriptions use QoS 0.
 
 A request is at most 8192 bytes, over MQTT and HTTP; a longer one is refused with `tooLong`.
 
@@ -62,7 +107,7 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 - `err`: reason of the last error, stays until the next error-free command (a successful `get` does not clear it) or a learned code.
 
 ### Commands
-`T/ir/cmd/<name>` and `POST /api/ir/<name>` take the same payload.
+`T/ir/cmd/<name>` and `POST /api/ir/<name>` take the same payload. The commands that change presets or devices (`save` `rename` `delete` `name` `select` `dev_save` `dev_delete`) work only over HTTP; over MQTT they are refused with `webOnly`.
 
 | Name | Payload | Effect |
 |---|---|---|
@@ -80,6 +125,12 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 | `select` | a name, `{"id":3}` or `{"name":".."}` | select a preset (`New preset` = none) |
 | `name` | text or `{"name":".."}` | drafted name, may be empty |
 | `settings` | any of `irDuty` `irIdle` `irJoin` `irMute` `irRxHz` `irRxPub` | change settings; one bad value = nothing changes |
+| `press` | `{"dev":31,"k":"power"}` | send a key of a remote or fan. Fan: `off`, `power`, `s1`.. and `osc` also change the state |
+| `set` | `{"dev":32,"mode":"cool","temp":23,"fan":"auto","swing":"off"}` | air conditioner: change some fields and send the whole state. `"on":true` = `last` mode, `"on":false` = `off`. It stays off: only the state changes, nothing is sent |
+| `set` | `{"dev":34,"on":true,"speed":2,"osc":true}` | fan: sends the keys of the changed fields; speed 0 = off. No key for it: `notLearned` |
+| `dev_save` | a [device](#virtual-devices) | create, or with `id` replace the whole device |
+| `dev_delete` | `{"id":31}` | delete; its presets stay |
+| `ac_identify` | a protocol code or `{"last":true}` | the models that fit, the best first. Reads only: no event |
 
 ### Events (also the HTTP answers)
 ```text
@@ -92,9 +143,13 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 {"event":"last","timings":[..],"modulation":38000}   and the other fields of a received code
 {"event":"selected","id":3,"name":"TV power"}  (id 0 = New preset)   {"event":"name","name":".."}
 {"event":"settings","irDuty":33, ...}
+{"event":"sending","dev":31,"k":"power"}      answer of press
+{"event":"state","dev":32,"state":{..}}       answer of set, of press when it changed the state, and after a received code
+{"event":"dev_saved","id":31}                 {"event":"dev_deleted","id":31}
+{"event":"identified","models":[{"model":"Coolix","state":{..}}]}      answer of ac_identify, [] = none
 {"event":"error","cmd":"save","reason":"noSpace"}
 ```
-Reasons: `badJson` `badTimings` `badCode` `noProtocols` `badName` `badValue` `nameUsed` `notFound` `noLast` `busy` `blocked` `noTx` `noRx` `noSpace` `noStorage` `tooLong` `timeout` (nothing learned in 30 s) `noMem` `unknownCmd` `sendFailed`.
+Reasons: `badJson` `badTimings` `badCode` `noProtocols` `badName` `badValue` `nameUsed` `notFound` `noLast` `busy` `blocked` `noTx` `noRx` `noSpace` `noStorage` `tooLong` `timeout` (nothing learned in 30 s) `noMem` `unknownCmd` `sendFailed` `webOnly` `notLearned` `noModel` (the model of the device is not in this build).
 
 Over HTTP `get` publishes no event. All other commands publish their result on MQTT and SSE too.
 
@@ -108,7 +163,6 @@ Over HTTP `get` publishes no event. All other commands publish their result on M
 - The receiver is stopped before a code is sent and starts again `irMute` ms after the end of the last one (repeats and waiting codes included), also while learning. A code that was being received then is dropped and learning waits for a new one; so is the rest of a code that began before the receiver started.
 - `irMute` 0 leaves the receiver on while sending: for a loopback test of the own transmitter.
 - Four codes can wait behind the one being sent, then `busy`.
-- `T/ir/status` with a new preset name is held back until the select options were announced to Home Assistant.
 
 ### Matching
 Received codes are compared with the presets while `irRxPub` is on.
@@ -124,10 +178,13 @@ Received codes are compared with the presets while `irRxPub` is on.
 |---|---|
 | `GET /api/ir/status` `/presets` `/settings` | the objects above (settings without `event`; status with the two lists of [protocol names](#status)) |
 | `GET /api/ir/preset?id=3` or `?last=1` | the `preset` / `last` object |
+| `GET /api/ir/devices` | the list of `T/ir/devices`, `ac` and `fan` also with `state` |
+| `GET /api/ir/device?id=31` | the device as it was saved, and its `state` |
+| `GET /api/ir/ac_models` | the [models](#air-conditioner-models) |
 | `GET /api/ir/export` | `{"presets":[{"id":3,"name":"..","timings":[..],"modulation":38000,"times":1}, ...]}` (protocol codes with their fields instead of `timings`), sent as a download (`Content-Disposition`, `ir-presets.json`) |
 | `POST /api/ir/<command>` | the event object |
 
-Errors: the `error` object with status 400, 404 (`notFound`, `noLast`, `unknownCmd`), 409 (`busy`, `blocked`, `nameUsed`, `noTx`, `noRx`), 413 (`tooLong`), 507 (`noSpace`, `noStorage`), 500 (`noMem`, `sendFailed`).
+Errors: the `error` object with status 400, 404 (`notFound`, `noLast`, `unknownCmd`, `notLearned`), 409 (`busy`, `blocked`, `nameUsed`, `noTx`, `noRx`), 413 (`tooLong`), 507 (`noSpace`, `noStorage`), 500 (`noMem`, `sendFailed`).
 A request that fails before it reaches a command (body too long, unknown `GET` path, missing or wrong query, no memory) answers with `"cmd":"http"`, without an event and without a change of the status.
 
 Import = one `POST /api/ir/save` per preset, without the `id`. Every valid preset fits into the request limit as compact JSON; the whole export file does not have to.
@@ -147,17 +204,21 @@ Topic `<ha prefix>/<component>/<id>/<object>/config`, `uniq_id` = `<id>-<object>
 |---|---|---|---|
 | `infrared` / `ir_tx` | IR transmitter | transmitter | command `T/ir/send` |
 | `infrared` / `ir_rx` | IR receiver | receiver and `irRxPub` on | state `T/ir/received` |
-| `select` / `ir_preset` | IR preset | any | `T/ir/status`, `T/ir/cmd/select` |
-| `text` / `ir_name` | IR preset name | any | `T/ir/status`, `T/ir/cmd/name` |
-| `button` / `ir_learn` | IR learn | receiver | `T/ir/cmd/learn` |
-| `button` / `ir_save` | IR save learned code | receiver | `T/ir/cmd/save` |
-| `button` / `ir_delete` | IR delete preset, **disabled by default** (enable it in Home Assistant) | any | `T/ir/cmd/delete` |
 | `sensor` / `ir_state` | IR status | any | `T/ir/status` |
-| `button` / `ir_p<preset id>` | one per preset, with its name | transmitter | `T/ir/cmd/run` |
+
+Each virtual device is one message for a device of its own, `<ha prefix>/device/<id>-ir_d<device id>/config`, only with a transmitter:
+- `dev`: `ids` `["<id>-ir_d<device id>"]`, `name`, `via_device` `<id>`. `o`: `{"name":"xzg_ir_component"}`. `avty_t` for all.
+- `cmps`: the id of a component is the key or `ac` / `fan`, `uniq_id` = `<id>-ir_d<device id>-<component id>`.
+- remote: one `button` per key, `T/ir/dev/<device id>/press`. Name: `name` of the key, else its id (`vol_up` = `Vol up`).
+- `ac`: one `climate`, commands to `.../set/mode` `temp` `fan` `swing`, states from `.../state`; only the controls the device has.
+- `fan`: one `fan`, commands to `.../set/on` `speed` `osc`, states from `.../state`, and a `button` for each key that is not `off`, `power`, `osc` or a speed.
+- A device that lost keys or changed its kind is removed with an empty message first: Home Assistant 2026.8 keeps components that are only missing.
+
+The entities of version 0.2 for presets (`ir_preset` `ir_name` `ir_learn` `ir_save` `ir_delete` `ir_p<preset id>`) are removed once after the update.
 
 - `infrared` needs Home Assistant 2026.8 or newer; the other entities work with older versions.
 - The receiver entity exists only with `irRxPub` on (default off): it is announced when the setting is switched on and removed when it is switched off.
-- `dev` is the text from `ha_device()`; without it `{"ids":["<id>"],"name":"<id>"}`. The preset buttons always use only `{"ids":["<id>"]}`, so an own block must have `<id>` in `ids`.
+- `dev` is the text from `ha_device()`; without it `{"ids":["<id>"],"name":"<id>"}`. An own block must have `<id>` in `ids`: the virtual devices point to it.
 
 ### HOMEd
 One device definition for the Custom service 2.2.0 or newer: `<homed prefix>/custom/ir_<id in lower case>`, name `<id> IR`, availability `T/status`.
@@ -165,13 +226,9 @@ One device definition for the Custom service 2.2.0 or newer: `<homed prefix>/cus
 | Expose | Present with | Use |
 |---|---|---|
 | `irCode` | any | last received code; *Send* needs a transmitter, *Learn* a receiver |
-| `irPreset` | any | select a preset |
-| `irSave` | receiver | button: save the learned code |
-| `irDelete` | any | button: delete the selected preset |
 | `irState` | any | `state` of `T/ir/status` |
-| `irRun<preset id>` | transmitter | one button per preset |
 
+- Each virtual device is a definition of its own, `<homed prefix>/custom/ir_<id in lower case>_d<device id>`: remote and the other keys of a fan as buttons, `ac` as thermostat, `fan` with switch and speed. Topics as for Home Assistant.
 - Learning works: the web interface of HOMEd has its own *Learn* and *Send* buttons in the `irCode` field, so there is no separate learn expose. *Learn* goes to `T/ir/cmd/learn` and the code from `T/ir/received` appears in the field. HOMEd shows both buttons always; without the matching part they do nothing.
-- A preset name cannot be typed in HOMEd (there is no text expose): use `T/ir/cmd/name`, `rename` or REST.
 - HOMEd does not report an unchanged value, so the same code received twice in a row is one update.
 - Taken from the HOMEd sources; not yet tried with a running HOMEd.

@@ -4,11 +4,14 @@ set(ir_srcs)
 if(CONFIG_XZG_IR)
     list(APPEND ir_srcs
         "driver/ir_rmt.c" "driver/ir_task.c"
-        "core/ir_code.c" "core/ir_json.c" "core/ir_store.c" "core/ir_cmd.c"
+        "core/ir_code.c" "core/ir_json.c" "core/ir_store.c" "core/ir_cmd.c" "core/ir_dev.c"
         "mqtt/ir_mqtt.c" "mqtt/ir_disc.c" "mqtt/ir_disc_ha.c" "mqtt/ir_disc_homed.c"
         "api/ir_http.c")
     if(CONFIG_XZG_IR_PROTOCOLS)
         list(APPEND ir_srcs "core/ir_proto.c")
+    endif()
+    if(CONFIG_XZG_IR_CLIMATE)
+        list(APPEND ir_srcs "core/ir_ac.c")
     endif()
 endif()
 idf_component_register(

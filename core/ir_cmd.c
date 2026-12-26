@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
-#include "ir_int.h"
+#include "ir_dev.h"
 
 static const char *TAG = "ir";
 #define QUEUE 4            // codes waiting behind the one being sent
@@ -111,6 +111,7 @@ void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx)
     s_rate_ms = ir_now_ms();
     s_rate_n = 0;
     ir_store_open(s_cfg.root, s_cfg.max_presets, s_cfg.max_bytes, s_cfg.fs_free);
+    ir_dev_open(s_cfg.root);
 }
 
 static const char *sel_name(void)
@@ -409,6 +410,7 @@ void ir_core_tick(void)
         s_listen = !s_listen;
         ir_pub_status();
     }
+    ir_dev_tick();
     ir_pub_tick();
 }
 

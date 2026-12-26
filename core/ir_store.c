@@ -98,7 +98,7 @@ static bool index_load(void)
     if (ok)
     {
         s_next = next;
-        s_disc = disc & 3;
+        s_disc = disc & (IR_DISC_HA | IR_DISC_HOMED | IR_DISC_CLEAN);
         for (char *p = b + used, *e; *p && *p != ']'; p = *e == ',' ? e + 1 : e)
         {
             const long id = strtol(p, &e, 10);
