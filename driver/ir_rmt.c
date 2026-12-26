@@ -135,7 +135,8 @@ RX_ATTR static bool on_received(rmt_channel_handle_t ch, const rmt_rx_done_event
     b->end = esp_timer_get_time();
     b->n = ev->num_symbols;
     s_armed = -1;
-    if (b->n < 3) // noise: use the same buffer again, do not wake anybody
+    // noise: use the same buffer again, do not wake anybody. A long mark can be a NEC repeat frame or the start of an AC code
+    if (b->n < 3 && (!b->n || !b->sym[0].level0 || b->sym[0].duration0 < IR_LEAD_US))
     {
         b->st = FREE;
         arm(i);

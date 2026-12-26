@@ -11,6 +11,12 @@ menu "XZG IR"
         default y
         help
             Codes and presets by protocol (NEC, Sony, ...), not only as raw timings. Off: smaller, raw timings only.
+    config XZG_IR_CLIMATE
+        bool "Air conditioner models"
+        depends on XZG_IR_PROTOCOLS
+        default y
+        help
+            Mode, temperature, fan and swing of known air conditioners. Off: smaller, only with one learned code per state.
     config XZG_IR_TASK_STACK
         int "Stack of the worker task, bytes"
         depends on XZG_IR

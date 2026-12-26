@@ -10,7 +10,7 @@
 static const char *status_of(const char *reason)
 {
     static const struct { const char *r, *s; } t[] = {
-        {"notFound", "404 Not Found"}, {"noLast", "404 Not Found"}, {"unknownCmd", "404 Not Found"},
+        {"notFound", "404 Not Found"}, {"noLast", "404 Not Found"}, {"unknownCmd", "404 Not Found"}, {"notLearned", "404 Not Found"},
         {"busy", "409 Conflict"}, {"blocked", "409 Conflict"}, {"nameUsed", "409 Conflict"}, {"noTx", "409 Conflict"}, {"noRx", "409 Conflict"},
         {"tooLong", "413 Payload Too Large"}, {"noSpace", "507 Insufficient Storage"}, {"noStorage", "507 Insufficient Storage"},
         {"noMem", "500 Internal Server Error"}, {"sendFailed", "500 Internal Server Error"},
@@ -93,13 +93,15 @@ static esp_err_t on_get(httpd_req_t *r)
 {
     char name[16], q[48], v[12];
     cmd_of(r, name);
-    if (!strcmp(name, "status") || !strcmp(name, "presets") || !strcmp(name, "settings")) return run(r, name, NULL, 0);
+    if (!strcmp(name, "status") || !strcmp(name, "presets") || !strcmp(name, "settings") || !strcmp(name, "devices") || !strcmp(name, "ac_models"))
+        return run(r, name, NULL, 0);
     if (!strcmp(name, "export")) return export_all(r);
-    if (strcmp(name, "preset")) return fail(r, "unknownCmd");
+    const bool dev = !strcmp(name, "device");
+    if (!dev && strcmp(name, "preset")) return fail(r, "unknownCmd");
     if (httpd_req_get_url_query_str(r, q, sizeof(q))) return fail(r, "notFound");
-    if (!httpd_query_key_value(q, "last", v, sizeof(v)) && !strcmp(v, "1")) return run(r, "get", "{\"last\":true}", 13);
+    if (!dev && !httpd_query_key_value(q, "last", v, sizeof(v)) && !strcmp(v, "1")) return run(r, "get", "{\"last\":true}", 13);
     if (httpd_query_key_value(q, "id", v, sizeof(v)) || !v[0] || strspn(v, "0123456789") != strlen(v)) return fail(r, "notFound");
-    return run(r, "get", v, strlen(v));
+    return run(r, dev ? name : "get", v, strlen(v));
 }
 
 static esp_err_t on_post(httpd_req_t *r)

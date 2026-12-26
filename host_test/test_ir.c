@@ -7,8 +7,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../core/ir_dev.h"
 #include "../mqtt/ir_disc.h"
 #include "ir_http.h"
+#include "devices.h"
 #include "vectors.h"
 
 static int s_fail, s_ok;
@@ -51,8 +53,10 @@ bool ir_drv_send(const ir_code_t *c, uint8_t duty)
     s_air_n++;
     return true;
 }
+static char s_posted[IR_JSON_MAX + 64]; // last command: "name json" or "name !reject"
 bool ir_post_cmd(const char *name, const char *js, int len, const char *reject)
 {
+    snprintf(s_posted, sizeof(s_posted), "%s %s%.*s", name, reject ? "!" : "", reject ? (int)strlen(reject) : len, reject ? reject : js ? js : "");
     if (reject) { ir_core_reject(name, reject); return true; }
     ir_out_t o = {0};
     ir_core_exec(name, js, len, true, &o);
@@ -90,7 +94,7 @@ static int b_pub(const char *t, const char *d, int n, int qos, int retain)
     setp(&s_ret[i].d, d, n);
     return 0;
 }
-static int b_sub(const char *t, int qos) { s_subs++; OK(!strcmp(t, "XZG/ir/send") || !strcmp(t, "XZG/ir/cmd/+")); return 0; }
+static int b_sub(const char *t, int qos) { s_subs++; OK(!strcmp(t, "XZG/ir/send") || !strcmp(t, "XZG/ir/cmd/+") || !strncmp(t, "XZG/ir/dev/+/", 13)); return 0; }
 static const char *b_base(void) { return "XZG"; }
 static const char *ret(const char *t)
 {
@@ -162,7 +166,8 @@ static const char *mq(const char *leaf, const char *data) // -> event
     char t[64];
     snprintf(t, sizeof(t), "XZG/ir/%s", leaf);
     setp(&s_event, "", 0);
-    OK(ir_mqtt_on_data(t, strlen(t), data, strlen(data), false));
+    if (!strncmp(leaf, "cmd/", 4)) ir_post_cmd(leaf + 4, data, strlen(data), NULL); // also commands that MQTT refuses
+    else OK(ir_mqtt_on_data(t, strlen(t), data, strlen(data), false));
     return s_event;
 }
 static const char *err(const char *cmd, const char *reason)
@@ -184,7 +189,7 @@ static bool st(const char *part) { return strstr(status(), part) != NULL; }
 static char *code_json(const int32_t *t, int n, int mod, const char *more)
 {
     ir_out_t o = {0};
-    const ir_code_t c = {(int32_t *)t, n, mod, 1};
+    const ir_code_t c = {(int32_t *)t, n, mod, 1, NULL};
     ir_out_raw(&o, "{");
     ir_out_code(&o, &c, true);
     ir_out_raw(&o, more);
@@ -248,7 +253,7 @@ static void t_vectors(void)
 static void t_generator(void)
 {
     int32_t t[] = {100, -70000, 40000};
-    const ir_code_t c = {t, 3, 0, 2};
+    const ir_code_t c = {t, 3, 0, 2, NULL};
     const int32_t want[] = {100, -32767, -32767, -4466, 32767, 7233, -32767, -7233, 100, -32767, -32767, -4466, 32767, 7233};
     ir_gen_t g;
     uint32_t h;
@@ -257,7 +262,7 @@ static void t_generator(void)
     for (; ir_gen_half(&g, &h); n++) OK(n < 14 && (int)(h & 0x7fff) * (h & 0x8000 ? 1 : -1) == want[n]);
     OK(n == 14);
     OK(ir_code_air_us(&c) == 2 * 110100 + 40000);
-    const ir_code_t d = {t, 2, 0, 3}; // ends with a space: no extra pause
+    const ir_code_t d = {t, 2, 0, 3, NULL}; // ends with a space: no extra pause
     int64_t sum = 0;
     ir_gen_init(&g, &d);
     while (ir_gen_half(&g, &h)) sum += h & 0x7fff;
@@ -334,10 +339,9 @@ static void t_commands(void)
 {
     fresh();
     ir_mqtt_on_connect();
-    OK(s_subs == 2);
+    OK(s_subs == 5);
     EQ(mq("cmd/save", "{\"name\":\"TV power\",\"timings\":[9000,-4500,562],\"modulation\":36000,\"times\":2}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV power\"}");
     EQ(mq("cmd/save", "{\"name\":\"TV power\",\"timings\":[1]}"), err("save", "nameUsed"));
-    EQ(mq("cmd/save", "{\"name\":\"New preset\",\"timings\":[1]}"), err("save", "badName"));
     EQ(mq("cmd/save", "{\"name\":\"x\"}"), err("save", "badTimings"));
     EQ(mq("cmd/save", "{\"name\":\"x\",\"last\":true}"), err("save", "noLast"));
     EQ(mq("cmd/save", "{\"id\":9,\"timings\":[1]}"), err("save", "notFound"));
@@ -350,7 +354,7 @@ static void t_commands(void)
     OK(s_renames == r); // identical: no write
     // run
     EQ(mq("cmd/run", "1"), "{\"event\":\"sending\",\"id\":1}");
-    OK(s_air.n == 3 && s_air.times == 2 && s_air.modulation == 36000 && s_duty == 33 && st("\"state\":\"sending\""));
+    OK(s_air.n == 4 && s_air.timings[3] == -IR_REPEAT_GAP_US && s_air.times == 2 && s_air.modulation == 36000 && s_duty == 33 && st("\"state\":\"sending\""));
     EQ(mq("cmd/run", "{\"name\":\"IR 2\"}"), "{\"event\":\"sending\",\"id\":2}");
     ir_core_tx_done();
     EQ(s_event, "{\"event\":\"sent\",\"id\":1}");
@@ -388,21 +392,16 @@ static void t_commands(void)
     free(big);
     ir_mqtt_reject("XZG/ir/cmd/save", 15, "tooLong");
     EQ(s_event, err("save", "tooLong"));
-    // rename, select, delete
+    // rename, delete
     EQ(mq("cmd/rename", "{\"id\":2,\"name\":\"TV power\"}"), err("rename", "nameUsed"));
     EQ(mq("cmd/rename", "{\"id\":2}"), err("rename", "badName"));
     EQ(mq("cmd/rename", "{\"id\":2,\"name\":\"Fan \\\"1\\\"\"}"), "{\"event\":\"renamed\",\"id\":2,\"name\":\"Fan \\\"1\\\"\"}");
-    EQ(mq("cmd/delete", "PRESS"), err("delete", "notFound"));
-    EQ(mq("cmd/select", "Fan \"1\""), "{\"event\":\"selected\",\"id\":2,\"name\":\"Fan \\\"1\\\"\"}");
-    OK(st("\"name\":\"Fan \\\"1\\\"\""));
-    EQ(mq("cmd/select", "gone"), err("select", "notFound"));
-    EQ(mq("cmd/delete", "true"), "{\"event\":\"deleted\",\"id\":2}");
-    OK(st("\"preset\":\"New preset\",\"name\":\"\"") && st("\"count\":1"));
-    EQ(mq("cmd/delete", "PRESS"), err("delete", "notFound")); // a second press deletes nothing
-    EQ(mq("cmd/select", "{\"id\":1}"), "{\"event\":\"selected\",\"id\":1,\"name\":\"TV power\"}");
-    EQ(mq("cmd/select", "New preset"), "{\"event\":\"selected\",\"id\":0,\"name\":\"New preset\"}");
-    EQ(mq("cmd/name", "{odd"), "{\"event\":\"name\",\"name\":\"{odd\"}");
-    EQ(mq("cmd/name", ""), "{\"event\":\"name\",\"name\":\"\"}");
+    EQ(mq("cmd/delete", "PRESS"), err("delete", "badJson"));
+    EQ(mq("cmd/delete", "{}"), err("delete", "notFound"));
+    EQ(mq("cmd/delete", "2"), "{\"event\":\"deleted\",\"id\":2}");
+    OK(st("\"count\":1"));
+    EQ(mq("cmd/delete", "2"), err("delete", "notFound"));
+    EQ(mq("cmd/select", "TV power"), err("select", "unknownCmd"));
     // settings
     EQ(mq("cmd/settings", "{\"irDuty\":40,\"irRxPub\":false}"), "{\"event\":\"settings\",\"irDuty\":40,\"irIdle\":10,\"irJoin\":100,\"irMute\":50,\"irRxHz\":38000,\"irRxPub\":false}");
     OK(s_nsaved == 1 && s_saved.duty == 40);
@@ -492,7 +491,7 @@ static void t_listen(void)
     fresh();
     ir_mqtt_on_connect();
     run(4000);
-    OK(!ir_core_listen() && live("homeassistant/") == 7 && !*ret(rx)); // also removes one left from before
+    OK(!ir_core_listen() && live("homeassistant/") == 2 && !*ret(rx)); // also removes one left from before
     s_nreceived = 0;
     frame_at(NEC, 67, ir_now_us());
     ir_core_frame(NEC, 67, ir_now_us(), true);
@@ -528,7 +527,7 @@ static void t_listen(void)
     mq("cmd/settings", "{\"irRxPub\":false}");
     run(1000);
     OK(strstr(ret("XZG/ir/status"), "\"listen\":false") != NULL);
-    OK(!ir_core_listen() && !live(rx) && live("homeassistant/") == 7 && !ir_pub_busy());
+    OK(!ir_core_listen() && !live(rx) && live("homeassistant/") == 2 && !ir_pub_busy());
     // switched off while the broker is away, restart
     mq("cmd/settings", "{\"irRxPub\":true}");
     run(1000);
@@ -572,11 +571,10 @@ static void t_learn(void)
     // held key: identical frames, at most 3
     t0 = ir_now_us();
     mq("cmd/learn", "");
-    for (int i = 0; i < 6; i++) frame_at(NEC, 67, t0 + i * (d2 + 40000));
-    OK(st("\"last\":67")); // the later ones are normal receptions again
-    OK(st("\"learned\":true"));
-    mq("cmd/save", "PRESS");
-    OK(ir_store_id(1) && ir_store_id(1)->n == 203);
+    for (int i = 0; i < 4; i++) frame_at(NEC, 67, t0 + i * (d2 + 40000));
+    OK(st("\"last\":203") && st("\"learned\":true"));
+    mq("cmd/save", "{\"last\":true}");
+    OK(ir_store_id(1) && ir_store_id(1)->n == 203 && st("\"learned\":false"));
     // pause longer than irJoin; timeout; stop; too long
     mq("cmd/learn", "");
     t0 = ir_now_us();
@@ -596,38 +594,51 @@ static void t_learn(void)
     EQ(s_event, err("learn", "tooLong"));
 }
 
-static void t_save_button(void)
+static void t_save_last(void)
 {
     fresh();
     ir_mqtt_on_connect();
-    EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
-    frame_at(NEC, 67, ir_now_us()); // a stray press is not a learned code
-    EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
-    mq("cmd/name", "TV power");
-    learn_nec();
-    EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV power\"}");
-    OK(st("\"preset\":\"TV power\",\"name\":\"TV power\"") && st("\"state\":\"idle\""));
-    // rename without a new code; the carrier stays when learned again
-    mq("cmd/name", "TV on");
-    EQ(mq("cmd/save", "true"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV on\"}");
+    EQ(mq("cmd/save", "PRESS"), err("save", "badJson"));
+    EQ(mq("cmd/save", "{\"last\":true}"), err("save", "noLast"));
     learn(ODD, ODD_N);
-    mq("cmd/save", "PRESS");
-    mq("cmd/save", "{\"id\":1,\"modulation\":36000}");
+    OK(st("\"state\":\"learned\""));
+    EQ(mq("cmd/save", "{\"last\":true}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"IR 1\"}");
+    OK(st("\"state\":\"idle\""));
+    mq("cmd/save", "{\"id\":1,\"modulation\":36000}"); // the carrier stays when learned again
     learn(ODD, ODD_N);
-    mq("cmd/save", "PRESS");
+    EQ(mq("cmd/save", "{\"id\":1,\"name\":\"TV on\",\"last\":true}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV on\"}");
     OK(ir_store_id(1)->modulation == 36000 && ir_store_id(1)->n == ODD_N && ir_store_count() == 1);
-    // new preset without a name
-    mq("cmd/select", "New preset");
-    EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
-    learn_nec();
-    EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":2,\"name\":\"IR 2\"}");
-    // used name: the learned code is not lost
-    mq("cmd/select", "New preset");
-    learn_nec();
-    mq("cmd/name", "TV on");
-    EQ(mq("cmd/save", "PRESS"), err("save", "nameUsed"));
-    mq("cmd/name", "Third");
-    EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":3,\"name\":\"Third\"}");
+    learn_nec(); // used name: the learned code is not lost
+    EQ(mq("cmd/save", "{\"name\":\"TV on\",\"last\":true}"), err("save", "nameUsed"));
+    OK(st("\"learned\":true"));
+    EQ(mq("cmd/save", "{\"name\":\"Third\",\"last\":true}"), "{\"event\":\"saved\",\"id\":2,\"name\":\"Third\"}");
+}
+
+static void t_lead(void) // a mark and a long space in front of a code: two frames for the receiver
+{
+    int32_t t[101];
+    const int32_t m = 690, noise = 200;
+    for (int i = 0; i < 101; i++) t[i] = i & 1 ? -500 - i : 600;
+    const int64_t d = ir_timings_us(t, 101);
+    for (int learned = 0; learned < 2; learned++)
+    {
+        fresh();
+        ir_mqtt_on_connect();
+#define LEAD(mark, space, n, last) \
+        do { \
+            if (learned) mq("cmd/learn", ""); \
+            const int64_t t0 = ir_now_us(); \
+            frame_at(mark, 1, t0); \
+            frame_at(t, n, t0 + *(mark) + (space)); \
+            run(d / 1000 + 1000); \
+            OK(st("\"last\":" #last)); \
+        } while (0)
+        LEAD(&m, 17844, 101, 103);
+        OK(strstr(mq("cmd/get", "{\"last\":true}"), "\"timings\":[690,-17844,600,") != NULL);
+        LEAD(&m, 45000, 101, 101);
+        LEAD(&noise, 17844, 101, 101);
+        LEAD(&m, 17844, 41, 41); // a TV remote after a stray pulse
+    }
 }
 
 static void jitter(int32_t *out, const int32_t *t, int n, int pct)
@@ -752,7 +763,7 @@ static void t_protocols(void)
     char *rx = strdup(s_received);
     golden("received.json", rx);
     EQ(mq("send", rx), "{\"event\":\"sending\"}");
-    OK(s_air.n == 67 && !memcmp(s_air.timings, NEC, 67 * 4));
+    OK(s_air.n == 68 && !memcmp(s_air.timings, NEC, 67 * 4));
     ir_core_tx_done();
     run(100);
     EQ(mq("cmd/save", rx), err("save", "badCode"));
@@ -774,14 +785,13 @@ static void t_protocols(void)
     EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "2}"); // carrier of the protocol
     learn_nec();
     OK(strstr(s_received, NEC_FIELDS) != NULL);
-    mq("cmd/select", "TV");
-    mq("cmd/save", "PRESS"); // learned again: repeats stay
+    mq("cmd/save", "{\"id\":1,\"last\":true}"); // learned again: repeats stay
     EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "2}");
     learn(ODD, ODD_N);
-    mq("cmd/save", "PRESS"); // another type: nothing of the old one stays
+    mq("cmd/save", "{\"id\":1,\"last\":true}"); // another type: nothing of the old one stays
     OK(ir_store_id(1)->proto == 0 && ir_store_id(1)->n == ODD_N && ir_store_id(1)->times == 1 && ir_store_id(1)->modulation == 38000);
     learn_nec();
-    mq("cmd/save", "PRESS");
+    mq("cmd/save", "{\"id\":1,\"last\":true}");
     mq("cmd/save", "{\"name\":\"AC\",\"protocol\":\"NEC\",\"address\":4,\"command\":9}");
     boot(true, true); // from the files
     ir_mqtt_on_connect();
@@ -836,7 +846,7 @@ static void t_protocols(void) // built without: raw works, protocol codes are re
     EQ(chk("{\"protocol\":[1]}"), "noProtocols");
     EQ(chk("{\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"timings\":[9]}"), "ok");
     int id = 0;
-    OK(!ir_store_put(&id, "TV", &(ir_code_t){(int32_t *)NEC, 67, 38000, 1}));
+    OK(!ir_store_put(&id, "TV", &(ir_code_t){(int32_t *)NEC, 67, 38000, 1, NULL}));
     snprintf(p, sizeof(p), "%s/1.json", s_root_);
     FILE *f = fopen(p, "w"); fputs("{\"id\":1,\"name\":\"TV\",\"modulation\":38000,\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"times\":2}", f); fclose(f);
     boot(true, true);
@@ -862,7 +872,7 @@ static void t_store(void)
     char p[128];
     fresh();
     int id = 0;
-    const ir_code_t nec = {(int32_t *)NEC, 67, 38000, 1};
+    const ir_code_t nec = {(int32_t *)NEC, 67, 38000, 1, NULL};
     ir_code_t c = {0};
     // power cut at every step of create, change and delete: old or new state, never a broken one, ids not used twice
     for (int op = 0; op < 3; op++)
@@ -878,7 +888,7 @@ static void t_store(void)
             {
                 s_cut = cut;
                 int n = op ? keep : 0;
-                const char *e = op == 2 ? ir_store_remove(keep) : ir_store_put(&n, "new", &(ir_code_t){(int32_t *)VEC[8].t, VEC[8].n, 38000, 1});
+                const char *e = op == 2 ? ir_store_remove(keep) : ir_store_put(&n, "new", &(ir_code_t){(int32_t *)VEC[8].t, VEC[8].n, 38000, 1, NULL});
                 _exit(e ? 1 : 0);
             }
             int ws;
@@ -912,7 +922,7 @@ static void t_store(void)
     for (int i = 0; i < 24; i++) { id = 0; char nm[8]; snprintf(nm, 8, "n%d", i); OK(!ir_store_put(&id, nm, &nec)); }
     EQ(mq("cmd/save", "{\"timings\":[1]}"), err("save", "noSpace"));
     OK(ir_store_bytes() == 24 * 512);
-    const ir_code_t big = {(int32_t *)VEC[8].t, VEC[8].n, 38000, 1}; // 8 KB on flash
+    const ir_code_t big = {(int32_t *)VEC[8].t, VEC[8].n, 38000, 1, NULL}; // 8 KB on flash
     int fit = 0;
     for (int i = 1; i <= 24; i++) { id = i; char nm[8]; snprintf(nm, 8, "n%d", i - 1); fit += !ir_store_put(&id, nm, &big); }
     OK(fit == 4 && ir_store_bytes() <= 48 * 1024); // 4 x 8 KB + 20 x 512 B; a fifth would be 50.5 KB
@@ -937,90 +947,8 @@ static void t_store(void)
     EQ(mq("send", "{\"timings\":[1]}"), "{\"event\":\"sending\"}");
 }
 
-#define HA "homeassistant/"
-static void t_discovery(void)
-{
-    char t[96];
-    fresh();
-    OK(live("") == 0);
-    ir_mqtt_on_connect();
-    mq("cmd/save", "{\"name\":\"TV power\",\"timings\":[9000,-4500,562]}");
-    mq("cmd/save", "{\"name\":\"Fan \\\"1\\\"\",\"timings\":[9000,-4500,562]}");
-    const int before = s_pubs;
-    run(1000);
-    OK(s_pubs - before <= 5 + 4); // 5 configs per second + status / list
-    run(4000);
-    static const char *const f[] = {"infrared/ir_tx", "infrared/ir_rx", "select/ir_preset", "text/ir_name", "button/ir_learn", "button/ir_save",
-                                    "button/ir_delete", "sensor/ir_state", "button/ir_p1", "button/ir_p2"};
-    for (int i = 0; i < 10; i++)
-    {
-        char comp[16], g[40];
-        const char *s = strchr(f[i], '/');
-        snprintf(comp, sizeof(comp), "%.*s", (int)(s - f[i]), f[i]);
-        snprintf(t, sizeof(t), HA "%s/XZG-1A2B/%s/config", comp, s + 1);
-        snprintf(g, sizeof(g), "ha_%s.json", s + 1);
-        golden(g, ret(t));
-    }
-    golden("homed.json", ret("homed/custom/ir_xzg-1a2b"));
-    golden("status.json", ret("XZG/ir/status")); // without the lists of protocols
-    golden("presets.json", ret("XZG/ir/presets"));
-    OK(live(HA) == 10 && ir_store_disc() == 3);
-    // delete while the broker is away, restart, connect: no dead entity
-    s_online = false;
-    mq("cmd/delete", "1");
-    run(3000);
-    boot(true, true);
-    OK(ir_store_clear_id() == 1);
-    s_online = true;
-    ir_mqtt_on_connect();
-    run(5000);
-    EQ(ret(HA "button/XZG-1A2B/ir_p1/config"), "");
-    OK(ir_store_clear_id() == 0 && live(HA) == 9 && !strstr(ret("homed/custom/ir_xzg-1a2b"), "TV power") && !strstr(ret(HA "select/XZG-1A2B/ir_preset/config"), "TV power"));
-    // birth message after a wiped broker
-    broker_wipe();
-    ir_mqtt_on_ha_birth();
-    run(3000);
-    OK(live(HA) == 9);
-    // the new option is announced before the status that uses it
-    mq("cmd/save", "{\"name\":\"Zed\",\"timings\":[1]}");
-    mq("cmd/select", "Zed");
-    s_online = false;
-    run(100);
-    s_online = true;
-    for (int i = 0; i < 60; i++)
-    {
-        run(50);
-        const char *s = ret("XZG/ir/status"), *o = ret(HA "select/XZG-1A2B/ir_preset/config");
-        if (s && strstr(s, "\"preset\":\"Zed\"")) OK(o && strstr(o, "\"Zed\""));
-    }
-    OK(strstr(ret("XZG/ir/status"), "\"preset\":\"Zed\"") != NULL);
-    // other prefix, then switched off
-    s_hap = "ha2";
-    run(8000);
-    OK(live(HA) == 0 && live("ha2/") == 10);
-    s_ha = s_homed = false;
-    run(4000);
-    OK(live("ha2/") == 0 && live("homed/") == 0 && ir_store_disc() == 0);
-    s_ha = s_homed = true;
-    run(4000);
-    OK(live("ha2/") == 10 && live("homed/") == 1);
-    // receiver removed, then both pins
-    s_hap = "homeassistant";
-    broker_wipe();
-    boot(true, true); ir_mqtt_on_connect(); run(4000);
-    boot(true, false); ir_mqtt_on_connect(); run(4000);
-    OK(live(HA) == 7 && !*ret(HA "infrared/XZG-1A2B/ir_rx/config") && !strstr(ret("homed/custom/ir_xzg-1a2b"), "learn"));
-    boot(false, false); ir_mqtt_on_connect(); run(4000);
-    OK(live(HA) == 0 && live("homed/") == 0 && ir_store_disc() == 0 && !ir_pub_busy());
-    // never used: nothing is published and no directory is made
-    fresh();
-    boot(false, false);
-    const int n = s_pubs;
-    ir_mqtt_on_connect();
-    run(3000);
-    struct stat sb;
-    OK(s_pubs == n && !ir_pub_busy() && stat(s_root_, &sb) != 0);
-}
+#include "test_disc.h"
+#include "test_dev.h"
 
 // ---- HTTP ----
 static httpd_uri_t s_get, s_post;
@@ -1114,6 +1042,31 @@ static void t_http(void)
     http("/api/ir/_next", "0");
     EQ(s_stat, "404 Not Found");
     EQ(strstr(http("/api/ir/status", NULL), "\"count\":9") ? "yes" : "no", "yes");
+    // virtual devices
+    static const char *const DV[] = {DEV_REMOTE, DEV_AC, DEV_FAN};
+    for (int i = 0; i < 3; i++) http("/api/ir/dev_save", DV[i]);
+    EQ(s_stat, "200 OK");
+    const int d0 = ir_dev_at(0)->id;
+    char want[1024];
+    snprintf(want, sizeof(want), "[{\"id\":%d,\"kind\":\"remote\",\"name\":\"TV \\\"1\\\"\",\"keys\":[\"power\",\"vol_up\",\"c1\"]},{\"id\":%d,\"kind\":\"ac\",\"name\":\"Bedroom\",\"state\":" DEV_AC_STATE
+             "},{\"id\":%d,\"kind\":\"fan\",\"name\":\"Fan\",\"keys\":[\"off\",\"s1\",\"s2\",\"s3\",\"osc\"],\"state\":" DEV_FAN_STATE "}]", d0, d0 + 1, d0 + 2);
+    EQ(http("/api/ir/devices", NULL), want);
+    setp(&s_event, "", 0);
+    snprintf(uri, sizeof(uri), "/api/ir/device?id=%d", d0 + 1);
+    snprintf(want, sizeof(want), "{\"id\":%d,\"kind\":\"ac\",\"name\":\"Bedroom\",\"roomTopic\":\"zigbee2mqtt/bedroom\",\"roomTpl\":\"{{ value_json.temperature }}\",\"keys\":[{\"k\":\"off\",\"preset\":4},"
+             "{\"k\":\"cool/22/auto/-\",\"preset\":5},{\"k\":\"cool/26/auto/-\",\"preset\":6},{\"k\":\"heat/22/low/-\",\"preset\":7}],\"state\":" DEV_AC_STATE "}", d0 + 1);
+    EQ(http(uri, NULL), want);
+    EQ(http("/api/ir/device?id=999", NULL), err("device", "notFound"));
+    EQ(s_stat, "404 Not Found");
+    EQ(http("/api/ir/device", NULL), err("http", "notFound"));
+    OK(STARTS(http("/api/ir/ac_models", NULL), "[{\"model\":\"") == CONFIG_XZG_IR_CLIMATE);
+    http("/api/ir/ac_identify", "{\"last\":true}");
+    EQ(s_stat, "404 Not Found");
+    snprintf(want, sizeof(want), "{\"dev\":%d,\"on\":true}", d0 + 2);
+    http("/api/ir/set", want);
+    EQ(s_stat, "200 OK");
+    OK(strstr(s_event, "\"on\":true"));
+    drain();
     ir_out_t names = {0}; // every protocol of the codec in one of the two lists
     ir_core_status(&names, false);
     names.p[--names.n] = 0;
@@ -1156,7 +1109,8 @@ int main(void)
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
-    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_http();
+    t_listen(); t_learn(); t_save_last();
+    t_lead(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

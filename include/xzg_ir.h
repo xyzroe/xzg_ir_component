@@ -20,7 +20,6 @@ extern "C" {
 #define IR_REPEAT_GAP_US 40000   // pause between repeats (times > 1) of a code that ends with a mark
 #define IR_NAME_CHARS 32         // preset name: 1-32 characters (UTF-8) ...
 #define IR_NAME_BYTES 96         // ... in at most 96 bytes, without the final zero
-#define IR_NEW_PRESET "New preset" // reserved name, option of the preset select
 #define IR_LEARN_MS 30000
 #define IR_JSON_MAX 8192         // longest request (MQTT message or HTTP body)
 
@@ -88,8 +87,8 @@ typedef struct {
     const char *reason; // NULL = done, else a static error reason ("notFound", ...)
 } ir_reply_t;
 
-// One command layer for MQTT and HTTP. name: send run learn save rename delete get select name settings, and the
-// read-only status, presets (these two publish no event). json need not be zero terminated.
+// One command layer for MQTT and HTTP. name: send run learn save rename delete get settings press set dev_save
+// dev_delete ac_identify, and the read-only status presets devices device ac_models (these publish no event). json need not be zero terminated.
 // reply != NULL: waits for the result (not from the MQTT task or a callback of this component).
 // reply == NULL: only queues; the result goes to T/ir/event.
 // Returns ESP_OK when the command was run / queued (see reply->reason), ESP_ERR_NO_MEM / ESP_ERR_INVALID_STATE otherwise.
