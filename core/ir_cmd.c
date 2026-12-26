@@ -25,11 +25,10 @@ static job_t s_job[QUEUE + 1];                    // [0] = being sent
 static int s_jobs;
 static int64_t s_tx_to = -1;                      // end of the last sending, us; -1 = none yet, INT64_MAX = running
 
-static ir_code_t s_last, s_learned;
+static ir_code_t s_last;
+static bool s_learned;                            // s_last was learned and is not saved yet
 static int s_match;                               // preset of s_last, 0 = none
 static uint32_t s_last_ms;                        // time of s_last or its last repeat frame
-static int s_sel;                                 // selected preset, 0 = none
-static char s_draft[IR_NAME_BYTES + 1];
 static const char *s_err;                         // last error
 static uint32_t s_n_sent, s_n_rx, s_n_err;
 
@@ -103,9 +102,8 @@ void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx)
     s_jobs = 0;
     s_tx_to = -1;
     ir_code_free(&s_last);
-    ir_code_free(&s_learned);
-    s_sel = s_match = 0;
-    s_draft[0] = 0;
+    s_match = 0;
+    s_learned = false;
     s_listen = ir_core_wanted();
     s_err = NULL;
     s_n_sent = s_n_rx = s_n_err = 0;
@@ -115,23 +113,14 @@ void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx)
     ir_dev_open(s_cfg.root);
 }
 
-static const char *sel_name(void)
-{
-    const ir_preset_t *p = ir_store_id(s_sel);
-    return p ? p->name : IR_NEW_PRESET;
-}
-
 void ir_core_status(ir_out_t *o, bool lists)
 {
 #define B(x) ((x) ? "true" : "false")
-    const char *st = s_learning ? "learning" : s_jobs ? "sending" : s_err ? "error" : s_learned.n ? "learned" : "idle";
-    ir_out_fmt(o, "{\"tx\":%s,\"rx\":%s,\"listen\":%s,\"state\":\"%s\",\"preset\":", B(s_tx), B(s_rx), B(ir_core_wanted()), st);
-    ir_out_str(o, sel_name());
-    ir_out_raw(o, ",\"name\":");
-    ir_out_str(o, s_draft);
+    const char *st = s_learning ? "learning" : s_jobs ? "sending" : s_err ? "error" : s_learned ? "learned" : "idle";
+    ir_out_fmt(o, "{\"tx\":%s,\"rx\":%s,\"listen\":%s,\"state\":\"%s\"", B(s_tx), B(s_rx), B(ir_core_wanted()), st);
     ir_out_fmt(o, ",\"count\":%d,\"max\":%u,\"bytes\":%lu,\"maxBytes\":%lu", ir_store_count(), s_cfg.max_presets,
                (unsigned long)ir_store_bytes(), (unsigned long)s_cfg.max_bytes);
-    ir_out_fmt(o, ",\"storage\":%s,\"learned\":%s,\"last\":%u", B(ir_store_ready()), B(s_learned.n), s_last.n);
+    ir_out_fmt(o, ",\"storage\":%s,\"learned\":%s,\"last\":%u", B(ir_store_ready()), B(s_learned), s_last.n);
     ir_out_fmt(o, ",\"sent\":%lu,\"received\":%lu,\"errors\":%lu,\"err\":\"%s\"", (unsigned long)s_n_sent, (unsigned long)s_n_rx,
                (unsigned long)s_n_err, s_err ? s_err : "");
     for (int data = 0; lists && data < 2; data++)
@@ -335,6 +324,7 @@ static bool set_last(const int32_t *t, int n)
     ir_pub_status();
     if (!ir_code_copy(&s_last, &c)) return false;
     s_last_ms = ir_now_ms();
+    s_learned = false;
     s_match = match();
     return true;
 }
@@ -352,13 +342,13 @@ static void repeat_frame(const int32_t *t, int n) // held key: published with th
 
 static void learn_done(void)
 {
-    const bool ok = set_last(s_j, s_jn) && ir_code_copy(&s_learned, &s_last);
+    s_learned = set_last(s_j, s_jn);
     learn_end();
-    if (!ok) { ir_core_reject("learn", "noMem"); return; }
+    if (!s_learned) { ir_core_reject("learn", "noMem"); return; }
     ir_out_t o = {0};
     s_err = NULL;
     publish_received(&s_last, true);
-    ir_out_fmt(&o, "{\"event\":\"learned\",\"n\":%u}", s_learned.n);
+    ir_out_fmt(&o, "{\"event\":\"learned\",\"n\":%u}", s_last.n);
     event(&o);
     ir_out_free(&o);
 }
@@ -456,8 +446,6 @@ static void auto_name(char out[IR_NAME_BYTES + 1])
     for (int i = 2; ir_store_name(out); i++) snprintf(out, IR_NAME_BYTES + 1, "IR %d-%d", ir_store_next_id(), i);
 }
 
-static bool name_ok(char *name) { return ir_name_clean(name) && strcmp(name, IR_NEW_PRESET); }
-
 static void keep(ir_code_t *c, const ir_preset_t *p) // learned again, same kind of code: what the receiver cannot know
 {
     if (!p || p->proto != (c->proto ? c->proto->id : 0)) return;
@@ -472,7 +460,6 @@ static const char *store(int *id, const char *name, const ir_code_t *c, const ch
     const char *e = ir_store_put(id, name, c);
     if (e) return e;
     s_match = match();
-    if (*id == s_sel && renamed) snprintf(s_draft, sizeof(s_draft), "%s", name);
     changed(renamed ? *id : 0);
     ir_out_fmt(o, "{\"event\":\"%s\",\"id\":%d,\"name\":", ev, *id);
     ir_out_str(o, name);
@@ -480,39 +467,7 @@ static const char *store(int *id, const char *name, const ir_code_t *c, const ch
     return NULL;
 }
 
-// Presets keep their carrier and repeats when they are learned again: the receiver cannot measure the carrier.
-static const char *save_pressed(ir_out_t *o)
-{
-    char name[IR_NAME_BYTES + 1];
-    int id = ir_store_id(s_sel) ? s_sel : 0;
-    if (!id && !s_learned.n) return "noLast";
-    snprintf(name, sizeof(name), "%s", s_draft);
-    if (!name[0])
-    {
-        if (id) snprintf(name, sizeof(name), "%s", sel_name());
-        else auto_name(name);
-    }
-    if (!name_ok(name)) return "badName";
-    ir_code_t c = {0};
-    const char *e = id ? ir_store_load(id, &c) : NULL;
-    if (e && !s_learned.n) return e;
-    if (s_learned.n)
-    {
-        ir_code_t n = s_learned;
-        keep(&n, ir_store_id(id));
-        if (ir_code_check(&n)) n.times = 1; // repeats of the old code do not fit the longer one
-        e = ir_code_copy(&c, &n) ? NULL : "noMem";
-    }
-    if (!e) e = store(&id, name, &c, "saved", o);
-    ir_code_free(&c);
-    if (e) return e;
-    s_sel = id;
-    snprintf(s_draft, sizeof(s_draft), "%s", name);
-    ir_code_free(&s_learned); // used up: the next press must not overwrite another preset
-    return NULL;
-}
-
-static const char *save_json(ir_req_t *q, ir_out_t *o)
+static const char *save(ir_req_t *q, ir_out_t *o)
 {
     int id = 0;
     const ir_preset_t *p = NULL;
@@ -526,7 +481,7 @@ static const char *save_json(ir_req_t *q, ir_out_t *o)
         if (p) snprintf(q->name, sizeof(q->name), "%s", p->name);
         else auto_name(q->name);
     }
-    if (!name_ok(q->name)) return "badName";
+    if (!ir_name_clean(q->name)) return "badName";
     ir_code_t c = {0};
     const char *e = NULL;
     const unsigned type = q->has & (IR_H_TIMINGS | IR_H_PROTO);
@@ -551,23 +506,8 @@ static const char *save_json(ir_req_t *q, ir_out_t *o)
     if (q->has & IR_H_TIMES) c.times = q->code.times;
     e = store(&id, q->name, &c, "saved", o);
     ir_code_free(&c);
+    if (!e && (q->has & IR_H_LAST)) s_learned = false;
     return e;
-}
-
-static const char *do_select(const char *js, int len, ir_req_t *q, bool obj, ir_out_t *o)
-{
-    int id = 0;
-    if (!obj && !ir_json_text(js, len, q->name, sizeof(q->name))) return "notFound";
-    if (!obj) q->has = IR_H_NAME;
-    const bool none = (q->has & IR_H_ID) ? q->id == 0 : (q->has & IR_H_NAME) && !strcmp(q->name, IR_NEW_PRESET);
-    const char *e = none ? NULL : find(q, &id);
-    if (e) return e;
-    s_sel = id;
-    snprintf(s_draft, sizeof(s_draft), "%s", id ? sel_name() : "");
-    ir_out_fmt(o, "{\"event\":\"selected\",\"id\":%d,\"name\":", id);
-    ir_out_str(o, sel_name());
-    ir_out_raw(o, "}");
-    return NULL;
 }
 
 static const char *do_settings(const char *js, int len, bool event_key, ir_out_t *o)
@@ -688,17 +628,17 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
         s_jn = 0;
         s_learn_ms = ir_now_ms();
         s_learning = true;
-        ir_code_free(&s_learned);
+        s_learned = false;
         ir_out_raw(o, "{\"event\":\"learning\"}");
         return NULL;
     }
-    if (IS("save")) return obj ? save_json(q, o) : is_num ? "badJson" : save_pressed(o);
+    if (IS("save")) return obj ? save(q, o) : "badJson";
     if (IS("rename"))
     {
         ir_code_t c = {0};
         if (!obj) return "badJson";
         if (!(q->has & IR_H_ID) || !ir_store_id(q->id)) return "notFound";
-        if (!(q->has & IR_H_NAME) || !name_ok(q->name)) return "badName";
+        if (!(q->has & IR_H_NAME) || !ir_name_clean(q->name)) return "badName";
         if ((e = ir_store_load(id = q->id, &c))) return e;
         e = store(&id, q->name, &c, "renamed", o);
         ir_code_free(&c);
@@ -706,10 +646,8 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
     }
     if (IS("delete"))
     {
-        if (obj || is_num) e = find(q, &id);
-        else if (!(id = ir_store_id(s_sel) ? s_sel : 0)) e = "notFound";
-        if (e || (e = ir_store_remove(id))) return e;
-        if (id == s_sel) { s_sel = 0; s_draft[0] = 0; }
+        if (!obj && !is_num) return "badJson";
+        if ((e = find(q, &id)) || (e = ir_store_remove(id))) return e;
         changed(0);
         ir_out_fmt(o, "{\"event\":\"deleted\",\"id\":%d}", id);
         return NULL;
@@ -741,18 +679,6 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
         if (!last && !q->code.proto) return "badCode";
         ir_out_raw(o, "{\"event\":\"identified\",\"models\":");
         ir_dev_identify(o, last ? s_last.proto : q->code.proto);
-        ir_out_raw(o, "}");
-        return NULL;
-    }
-    if (IS("select")) return do_select(js, len, q, obj, o);
-    if (IS("name"))
-    {
-        if (!obj && !ir_json_text(js, len, q->name, sizeof(q->name))) return "badName";
-        if (obj && !(q->has & IR_H_NAME)) return "badName";
-        if (q->name[0] && !name_ok(q->name)) return "badName";
-        strcpy(s_draft, q->name);
-        ir_out_raw(o, "{\"event\":\"name\",\"name\":");
-        ir_out_str(o, s_draft);
         ir_out_raw(o, "}");
         return NULL;
     }
@@ -810,15 +736,8 @@ const char *ir_core_exec(const char *name, const char *js, int len, bool async, 
     else
     {
         ir_req_t q = {0};
-        bool obj = ir_json_is_object(js, len);
+        const bool obj = ir_json_is_object(js, len);
         e = obj ? ir_json_req(js, len, &q) : NULL;
-        if (e && !strcmp(e, "badJson") && (!strcmp(name, "name") || !strcmp(name, "select"))) // a name that starts with "{"
-        {
-            ir_req_free(&q);
-            memset(&q, 0, sizeof(q));
-            obj = false;
-            e = NULL;
-        }
         if (!e) e = run_cmd(name, js, len, &q, obj, o);
         ir_req_free(&q);
     }

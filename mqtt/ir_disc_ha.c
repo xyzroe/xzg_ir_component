@@ -88,6 +88,10 @@ static void climate(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_c
     control(o, c, id, "mode_", "mode", "stat_tpl", "");
     ir_out_raw(o, ",\"modes\":");
     ir_out_words(o, ir_ac_modes, a->modes);
+    char leaf[32];
+    snprintf(leaf, sizeof(leaf), "/ir/dev/%d/set/on", id);
+    topic(o, "pow_cmd_t", c, leaf); // "turn on" = the last mode, without it Home Assistant picks one
+    ir_out_raw(o, ",\"pl_on\":\"true\",\"pl_off\":\"false\"");
     if (a->tmax)
     {
         control(o, c, id, "temp_", "temp", "stat_tpl", "");

@@ -339,10 +339,9 @@ static void t_commands(void)
 {
     fresh();
     ir_mqtt_on_connect();
-    OK(s_subs == 2);
+    OK(s_subs == 5);
     EQ(mq("cmd/save", "{\"name\":\"TV power\",\"timings\":[9000,-4500,562],\"modulation\":36000,\"times\":2}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV power\"}");
     EQ(mq("cmd/save", "{\"name\":\"TV power\",\"timings\":[1]}"), err("save", "nameUsed"));
-    EQ(mq("cmd/save", "{\"name\":\"New preset\",\"timings\":[1]}"), err("save", "badName"));
     EQ(mq("cmd/save", "{\"name\":\"x\"}"), err("save", "badTimings"));
     EQ(mq("cmd/save", "{\"name\":\"x\",\"last\":true}"), err("save", "noLast"));
     EQ(mq("cmd/save", "{\"id\":9,\"timings\":[1]}"), err("save", "notFound"));
@@ -393,21 +392,16 @@ static void t_commands(void)
     free(big);
     ir_mqtt_reject("XZG/ir/cmd/save", 15, "tooLong");
     EQ(s_event, err("save", "tooLong"));
-    // rename, select, delete
+    // rename, delete
     EQ(mq("cmd/rename", "{\"id\":2,\"name\":\"TV power\"}"), err("rename", "nameUsed"));
     EQ(mq("cmd/rename", "{\"id\":2}"), err("rename", "badName"));
     EQ(mq("cmd/rename", "{\"id\":2,\"name\":\"Fan \\\"1\\\"\"}"), "{\"event\":\"renamed\",\"id\":2,\"name\":\"Fan \\\"1\\\"\"}");
-    EQ(mq("cmd/delete", "PRESS"), err("delete", "notFound"));
-    EQ(mq("cmd/select", "Fan \"1\""), "{\"event\":\"selected\",\"id\":2,\"name\":\"Fan \\\"1\\\"\"}");
-    OK(st("\"name\":\"Fan \\\"1\\\"\""));
-    EQ(mq("cmd/select", "gone"), err("select", "notFound"));
-    EQ(mq("cmd/delete", "true"), "{\"event\":\"deleted\",\"id\":2}");
-    OK(st("\"preset\":\"New preset\",\"name\":\"\"") && st("\"count\":1"));
-    EQ(mq("cmd/delete", "PRESS"), err("delete", "notFound")); // a second press deletes nothing
-    EQ(mq("cmd/select", "{\"id\":1}"), "{\"event\":\"selected\",\"id\":1,\"name\":\"TV power\"}");
-    EQ(mq("cmd/select", "New preset"), "{\"event\":\"selected\",\"id\":0,\"name\":\"New preset\"}");
-    EQ(mq("cmd/name", "{odd"), "{\"event\":\"name\",\"name\":\"{odd\"}");
-    EQ(mq("cmd/name", ""), "{\"event\":\"name\",\"name\":\"\"}");
+    EQ(mq("cmd/delete", "PRESS"), err("delete", "badJson"));
+    EQ(mq("cmd/delete", "{}"), err("delete", "notFound"));
+    EQ(mq("cmd/delete", "2"), "{\"event\":\"deleted\",\"id\":2}");
+    OK(st("\"count\":1"));
+    EQ(mq("cmd/delete", "2"), err("delete", "notFound"));
+    EQ(mq("cmd/select", "TV power"), err("select", "unknownCmd"));
     // settings
     EQ(mq("cmd/settings", "{\"irDuty\":40,\"irRxPub\":false}"), "{\"event\":\"settings\",\"irDuty\":40,\"irIdle\":10,\"irJoin\":100,\"irMute\":50,\"irRxHz\":38000,\"irRxPub\":false}");
     OK(s_nsaved == 1 && s_saved.duty == 40);
@@ -497,7 +491,7 @@ static void t_listen(void)
     fresh();
     ir_mqtt_on_connect();
     run(4000);
-    OK(!ir_core_listen() && live("homeassistant/") == 7 && !*ret(rx)); // also removes one left from before
+    OK(!ir_core_listen() && live("homeassistant/") == 2 && !*ret(rx)); // also removes one left from before
     s_nreceived = 0;
     frame_at(NEC, 67, ir_now_us());
     ir_core_frame(NEC, 67, ir_now_us(), true);
@@ -533,7 +527,7 @@ static void t_listen(void)
     mq("cmd/settings", "{\"irRxPub\":false}");
     run(1000);
     OK(strstr(ret("XZG/ir/status"), "\"listen\":false") != NULL);
-    OK(!ir_core_listen() && !live(rx) && live("homeassistant/") == 7 && !ir_pub_busy());
+    OK(!ir_core_listen() && !live(rx) && live("homeassistant/") == 2 && !ir_pub_busy());
     // switched off while the broker is away, restart
     mq("cmd/settings", "{\"irRxPub\":true}");
     run(1000);
@@ -577,11 +571,10 @@ static void t_learn(void)
     // held key: identical frames, at most 3
     t0 = ir_now_us();
     mq("cmd/learn", "");
-    for (int i = 0; i < 6; i++) frame_at(NEC, 67, t0 + i * (d2 + 40000));
-    OK(st("\"last\":67")); // the later ones are normal receptions again
-    OK(st("\"learned\":true"));
-    mq("cmd/save", "PRESS");
-    OK(ir_store_id(1) && ir_store_id(1)->n == 203);
+    for (int i = 0; i < 4; i++) frame_at(NEC, 67, t0 + i * (d2 + 40000));
+    OK(st("\"last\":203") && st("\"learned\":true"));
+    mq("cmd/save", "{\"last\":true}");
+    OK(ir_store_id(1) && ir_store_id(1)->n == 203 && st("\"learned\":false"));
     // pause longer than irJoin; timeout; stop; too long
     mq("cmd/learn", "");
     t0 = ir_now_us();
@@ -601,38 +594,24 @@ static void t_learn(void)
     EQ(s_event, err("learn", "tooLong"));
 }
 
-static void t_save_button(void)
+static void t_save_last(void)
 {
     fresh();
     ir_mqtt_on_connect();
-    EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
-    frame_at(NEC, 67, ir_now_us()); // a stray press is not a learned code
-    EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
-    mq("cmd/name", "TV power");
-    learn_nec();
-    EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV power\"}");
-    OK(st("\"preset\":\"TV power\",\"name\":\"TV power\"") && st("\"state\":\"idle\""));
-    // rename without a new code; the carrier stays when learned again
-    mq("cmd/name", "TV on");
-    EQ(mq("cmd/save", "true"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV on\"}");
+    EQ(mq("cmd/save", "PRESS"), err("save", "badJson"));
+    EQ(mq("cmd/save", "{\"last\":true}"), err("save", "noLast"));
     learn(ODD, ODD_N);
-    mq("cmd/save", "PRESS");
-    mq("cmd/save", "{\"id\":1,\"modulation\":36000}");
+    OK(st("\"state\":\"learned\""));
+    EQ(mq("cmd/save", "{\"last\":true}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"IR 1\"}");
+    OK(st("\"state\":\"idle\""));
+    mq("cmd/save", "{\"id\":1,\"modulation\":36000}"); // the carrier stays when learned again
     learn(ODD, ODD_N);
-    mq("cmd/save", "PRESS");
+    EQ(mq("cmd/save", "{\"id\":1,\"name\":\"TV on\",\"last\":true}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV on\"}");
     OK(ir_store_id(1)->modulation == 36000 && ir_store_id(1)->n == ODD_N && ir_store_count() == 1);
-    // new preset without a name
-    mq("cmd/select", "New preset");
-    EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
-    learn_nec();
-    EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":2,\"name\":\"IR 2\"}");
-    // used name: the learned code is not lost
-    mq("cmd/select", "New preset");
-    learn_nec();
-    mq("cmd/name", "TV on");
-    EQ(mq("cmd/save", "PRESS"), err("save", "nameUsed"));
-    mq("cmd/name", "Third");
-    EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":3,\"name\":\"Third\"}");
+    learn_nec(); // used name: the learned code is not lost
+    EQ(mq("cmd/save", "{\"name\":\"TV on\",\"last\":true}"), err("save", "nameUsed"));
+    OK(st("\"learned\":true"));
+    EQ(mq("cmd/save", "{\"name\":\"Third\",\"last\":true}"), "{\"event\":\"saved\",\"id\":2,\"name\":\"Third\"}");
 }
 
 static void jitter(int32_t *out, const int32_t *t, int n, int pct)
@@ -779,14 +758,13 @@ static void t_protocols(void)
     EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "2}"); // carrier of the protocol
     learn_nec();
     OK(strstr(s_received, NEC_FIELDS) != NULL);
-    mq("cmd/select", "TV");
-    mq("cmd/save", "PRESS"); // learned again: repeats stay
+    mq("cmd/save", "{\"id\":1,\"last\":true}"); // learned again: repeats stay
     EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "2}");
     learn(ODD, ODD_N);
-    mq("cmd/save", "PRESS"); // another type: nothing of the old one stays
+    mq("cmd/save", "{\"id\":1,\"last\":true}"); // another type: nothing of the old one stays
     OK(ir_store_id(1)->proto == 0 && ir_store_id(1)->n == ODD_N && ir_store_id(1)->times == 1 && ir_store_id(1)->modulation == 38000);
     learn_nec();
-    mq("cmd/save", "PRESS");
+    mq("cmd/save", "{\"id\":1,\"last\":true}");
     mq("cmd/save", "{\"name\":\"AC\",\"protocol\":\"NEC\",\"address\":4,\"command\":9}");
     boot(true, true); // from the files
     ir_mqtt_on_connect();
@@ -1104,7 +1082,7 @@ int main(void)
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
-    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
+    t_listen(); t_learn(); t_save_last(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

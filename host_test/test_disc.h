@@ -27,6 +27,7 @@ static void t_topics(void)
         {"dev/32/set/temp", "23.5", "set {\"dev\":32,\"temp\":23.5}"},
         {"dev/32/set/temp", "-1", "set {\"dev\":32,\"temp\":-1}"},
         {"dev/32/set/temp", "", "set {\"dev\":32,\"temp\":\"\"}"},
+        {"dev/32/set/on", "true", "set {\"dev\":32,\"on\":true}"}, // power topic of climate
         {"dev/34/set/on", "true", "set {\"dev\":34,\"on\":true}"},
         {"dev/34/set/osc", "false", "set {\"dev\":34,\"osc\":false}"},
         {"dev/34/set/x\"y", "ON", "set {\"dev\":34,\"x\\\"y\":\"ON\"}"},
@@ -35,8 +36,6 @@ static void t_topics(void)
         {"cmd/save", "PRESS", "save !webOnly"},
         {"cmd/rename", "{}", "rename !webOnly"},
         {"cmd/delete", "3", "delete !webOnly"},
-        {"cmd/name", "x", "name !webOnly"},
-        {"cmd/select", "x", "select !webOnly"},
         {"cmd/dev_save", "{}", "dev_save !webOnly"},
         {"cmd/dev_delete", "{}", "dev_delete !webOnly"},
     };

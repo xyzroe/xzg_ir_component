@@ -281,7 +281,7 @@ static const char *check(ir_dev_full_t *d) // also fills caps, model, speeds
     const priv_t *p = PRIV(d);
     unsigned speeds = 0;
     if (d->kind >= IR_DEV_KINDS) return "badValue";
-    if (!d->name || !strcmp(d->name, IR_NEW_PRESET)) return "badName";
+    if (!d->name) return "badName";
     if (d->kind != IR_DEV_AC) d->room = d->room_tpl = NULL;
     else if (p->model)
     {

@@ -75,8 +75,8 @@ static void dev_json(ir_out_t *o, const ir_topic_t *t, const char *data, int n)
 
 static bool web_only(const char *name)
 {
-    static const char *const no[] = {"save", "rename", "delete", "name", "select", "dev_save", "dev_delete"};
-    for (int i = 0; i < 7; i++)
+    static const char *const no[] = {"save", "rename", "delete", "dev_save", "dev_delete"};
+    for (int i = 0; i < 5; i++)
         if (!strcmp(name, no[i])) return true;
     return false;
 }

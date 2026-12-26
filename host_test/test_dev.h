@@ -79,7 +79,7 @@ static void t_dev_json(void)
 #define K(k) "{\"k\":\"" k "\",\"preset\":1}"
     static const struct { const char *js, *want; } T[] = {
         {"", "badJson"}, {"[]", "badJson"}, {"{}", "badValue"}, {"{\"kind\":\"tv\",\"name\":\"a\"}", "badValue"}, {"{\"kind\":\"remote\"}", "badName"},
-        {"{\"kind\":\"remote\",\"name\":\"New preset\"}", "badName"}, {"{\"kind\":\"remote\",\"name\":\"123456789012345678901234567890123\"}", "badName"},
+        {"{\"kind\":\"remote\",\"name\":\"123456789012345678901234567890123\"}", "badName"},
         {"{\"kind\":\"remote\",\"name\":\"a\\u0001\"}", "badName"}, {"{\"kind\":\"remote\",\"name\":5}", "badJson"}, {R("\"keys\":[]") "x", "badJson"},
         {R("\"id\":9"), "notFound"}, {R("\"keys\":5"), "badJson"}, {R("\"keys\":[5]"), "badJson"}, {R("\"keys\":[{}]"), "badValue"},
         {R("\"keys\":[{\"k\":\"vol+\",\"preset\":1}]"), "badValue"}, {R("\"keys\":[{\"k\":\"12345678901234567\",\"preset\":1}]"), "badValue"},
