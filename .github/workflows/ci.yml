@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Host tests
-        run: sh host_test/run.sh
+        run: sh host_test/run.sh && sh host_test/run_proto.sh
   example:
     runs-on: ubuntu-latest
     container: espressif/idf:release-v6.1

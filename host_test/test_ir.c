@@ -175,7 +175,7 @@ static const char *status(void)
 {
     static char b[4096];
     ir_out_t o = {0};
-    ir_core_status(&o);
+    ir_core_status(&o, false);
     snprintf(b, sizeof(b), "%s", o.p);
     ir_out_free(&o);
     return b;
@@ -738,15 +738,15 @@ static void t_protocols(void)
     const int n = s_air.n;
     ir_core_tx_done();
     EQ(mq("send", T[2].js), err("send", "badCode"));
-    if (ir_proto_find("Sony", 4))
-    {
-        mq("send", "{\"protocol\":\"Sony\",\"address\":1,\"command\":21}");
-        OK(s_air.times == 3 && s_air.modulation == 40000);
-        ir_core_tx_done();
-        mq("send", "{\"protocol\":\"Sony\",\"address\":1,\"command\":21,\"times\":1}");
-        OK(s_air.times == 1);
-        ir_core_tx_done();
-    }
+    mq("send", "{\"protocol\":\"Sony\",\"address\":1,\"command\":21}");
+    OK(s_air.times == 3 && s_air.modulation == 40000);
+    ir_core_tx_done();
+    mq("send", "{\"protocol\":\"Sony\",\"address\":1,\"command\":21,\"times\":1}");
+    OK(s_air.times == 1);
+    ir_core_tx_done();
+    mq("send", "{\"protocol\":\"Sony15\",\"address\":1,\"command\":21}");
+    OK(s_air.times == 3);
+    ir_core_tx_done();
     // a received code as it is (HOMEd sends it back): its timings; for a preset it has to be one of the two
     press(NEC, 67);
     char *rx = strdup(s_received);
@@ -962,15 +962,7 @@ static void t_discovery(void)
         golden(g, ret(t));
     }
     golden("homed.json", ret("homed/custom/ir_xzg-1a2b"));
-    char *sj = strdup(ret("XZG/ir/status")), *lst = strstr(sj, "\"protocols\":[") + 13; // the list is compared with the codec
-    ir_out_t names = {0};
-    for (int i = 1; ir_proto_name(i); i++) { if (i > 1) ir_out_raw(&names, ","); ir_out_str(&names, ir_proto_name(i)); }
-    ir_out_raw(&names, "]}");
-    EQ(lst, names.p);
-    strcpy(lst, "]}");
-    golden("status.json", sj);
-    ir_out_free(&names);
-    free(sj);
+    golden("status.json", ret("XZG/ir/status")); // without the lists of protocols
     golden("presets.json", ret("XZG/ir/presets"));
     OK(live(HA) == 10 && ir_store_disc() == 3);
     // delete while the broker is away, restart, connect: no dead entity
@@ -1122,6 +1114,20 @@ static void t_http(void)
     http("/api/ir/_next", "0");
     EQ(s_stat, "404 Not Found");
     EQ(strstr(http("/api/ir/status", NULL), "\"count\":9") ? "yes" : "no", "yes");
+    ir_out_t names = {0}; // every protocol of the codec in one of the two lists
+    ir_core_status(&names, false);
+    names.p[--names.n] = 0;
+    for (int data = 0; data < 2; data++)
+    {
+        bool first = true;
+        ir_out_raw(&names, data ? "],\"dataProtocols\":[" : ",\"protocols\":[");
+        for (int i = 1; ir_proto_name(i); i++)
+            if (ir_proto_has_data(i) == data) { ir_out_fmt(&names, "%s\"%s\"", first ? "" : ",", ir_proto_name(i)); first = false; }
+    }
+    ir_out_raw(&names, "]}");
+    EQ(http("/api/ir/status", NULL), names.p);
+    OK((strstr(names.p, "[]") == NULL) == ON);
+    ir_out_free(&names);
     char *ex = strdup(http("/api/ir/export", NULL));
     FILE *f = fopen("build/export.json", "w"); // checked with a real JSON parser in run.sh
     fputs(ex, f);

@@ -119,7 +119,7 @@ static const char *sel_name(void)
     return p ? p->name : IR_NEW_PRESET;
 }
 
-void ir_core_status(ir_out_t *o)
+void ir_core_status(ir_out_t *o, bool lists)
 {
 #define B(x) ((x) ? "true" : "false")
     const char *st = s_learning ? "learning" : s_jobs ? "sending" : s_err ? "error" : s_learned.n ? "learned" : "idle";
@@ -130,15 +130,16 @@ void ir_core_status(ir_out_t *o)
     ir_out_fmt(o, ",\"count\":%d,\"max\":%u,\"bytes\":%lu,\"maxBytes\":%lu", ir_store_count(), s_cfg.max_presets,
                (unsigned long)ir_store_bytes(), (unsigned long)s_cfg.max_bytes);
     ir_out_fmt(o, ",\"storage\":%s,\"learned\":%s,\"last\":%u", B(ir_store_ready()), B(s_learned.n), s_last.n);
-    ir_out_fmt(o, ",\"sent\":%lu,\"received\":%lu,\"errors\":%lu,\"err\":\"%s\",\"protocols\":[", (unsigned long)s_n_sent, (unsigned long)s_n_rx,
+    ir_out_fmt(o, ",\"sent\":%lu,\"received\":%lu,\"errors\":%lu,\"err\":\"%s\"", (unsigned long)s_n_sent, (unsigned long)s_n_rx,
                (unsigned long)s_n_err, s_err ? s_err : "");
-    const char *n;
-    for (int i = 1; (n = ir_proto_name(i)); i++)
+    for (int data = 0; lists && data < 2; data++)
     {
-        if (i > 1) ir_out_raw(o, ",");
-        ir_out_str(o, n);
+        const char *n, *sep = "";
+        ir_out_raw(o, data ? "],\"dataProtocols\":[" : ",\"protocols\":[");
+        for (int i = 1; (n = ir_proto_name(i)); i++)
+            if (ir_proto_has_data(i) == data) { ir_out_raw(o, sep); ir_out_str(o, n); sep = ","; }
     }
-    ir_out_raw(o, "]}");
+    ir_out_raw(o, lists ? "]}" : "}");
 #undef B
 }
 
@@ -684,7 +685,7 @@ const char *ir_core_exec(const char *name, const char *js, int len, bool async, 
     if (!async) // reads for HTTP: no event, no error state
     {
         const ir_preset_t *p = NULL;
-        if (!strcmp(name, "status")) { ir_core_status(o); return NULL; }
+        if (!strcmp(name, "status")) { ir_core_status(o, true); return NULL; }
         if (!strcmp(name, "presets")) { ir_core_presets(o); return NULL; }
         if (!strcmp(name, "settings") && !len) return do_settings(NULL, 0, false, o);
         if (!strcmp(name, "_next")) // export: the next readable preset after this id

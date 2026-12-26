@@ -105,7 +105,7 @@ void ir_pub_tick(void)
     const bool can = s_up && !s_retry;
     if (s_status_sse || (can && s_status && !ir_disc_select_pending()))
     {
-        ir_core_status(&o);
+        ir_core_status(&o, false);
         if (!o.fail && s_status_sse) ir_core_notify("ir_status", o.p);
         s_status_sse = false;
         if (can && s_status && !ir_disc_select_pending() && !o.fail)

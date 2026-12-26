@@ -61,6 +61,38 @@ Both can be inverted in the config (`tx_inverted`, `rx_inverted`).
 
 Less RMT memory is used when other drivers occupy it; on the ESP32 this also shortens the longest received frame.
 
+### Protocols
+
+152 protocols, all built in or left out together by `CONFIG_XZG_IR_PROTOCOLS`. Not decoded = still received, stored and sent as raw timings.
+
+<details><summary>71 with address and command</summary>
+
+NEC, Samsung32, LG28, LG2, Sony, Sony15, Sony20, RC5, RC6, RC6A, RC6A31, JVC, Panasonic, Kaseikyo, Denon, Sharp, Pioneer\*, NEC32,
+Samsung, Samsung36, SamsungAH\*, LG32, Marantz, RCA, Nikai, Sanyo, Aiwa, NEC16\*, Mitsubishi16, Mitsubishi2, GEAC, Proton, Dish, Dyson,
+DysonCool, CanalSat, CanalSatLD, Gobox, Hob2Hood, Roomba, MagiQuestLegacy, Symphony, Whynter, RCMM12, RCMM24, RCMM32, Milestag2,
+GICable, LegoPF, Inax, Zepeal, Metz, EliteScreens, Bose, Arris, Gorenje, WowWee, Nokia\*, Thomson\*, RECS80\*, RECS80Ext\*, FDC\*, RCCar\*,
+Nikon, Kathrein\*, Telefunken\*, Vincent\*, Technics\*, Pentax\*, IRMP16\*, Samsung48\*
+
+</details>
+<details><summary>81 with data bytes (mostly air conditioners; no model of temperature or mode, no checksum calculation)</summary>
+
+MagiQuest, XMP, Lutron, Toto, PanasonicAc, PanasonicAc32, DaikinAc, DaikinArc, DaikinArcQuery, DaikinBrc, Daikin64, Daikin128,
+Daikin152, Daikin160, Daikin200, Daikin216, Daikin312, Mitsubishi, Mitsubishi112, Mitsubishi136, MitsubishiHeavy88, MitsubishiHeavy152,
+HitachiAc424, HitachiAc1, HitachiAc, FujitsuAc, SharpAc, Teknopoint, SanyoAc152, SanyoAc88, SanyoAc, Coolix, Midea, Midea24,
+ToshibaRac, BoschAc, Toshiba, Gree, GreeYap1f, Noblex, Teco, Whirlpool, SamsungAc, SamsungAc21, Ballu, Delonghi, DelonghiAc, Technibel,
+Kelon, Mirage, CarrierAc, CarrierAc40, CarrierAc84, CarrierAc128, Haier, Tcl112, PdPioneer28, PdPioneer, Islandaire, Airton, Argo,
+Voltas, Trotec, Trotec3550, Zhlt01, Neoclima, Goodweather, Transcold, Remko, Amcor, Airwell, Corona, Vestel, Ecoclim, Truma, Rhoss,
+York, BluestarHeavy, Eurom, Ira211, Aeha
+
+</details>
+
+- Verification: 136 are compared with reference signals of
+  [infrared-protocols](https://github.com/home-assistant-libs/infrared-protocols) or
+  [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) in the host tests; the 16 marked with \* are only checked by
+  encoding and decoding again. None of this is a test with the real remote or device.
+- Some protocols look the same on the air. The more common name is reported then (Pioneer as NEC, PdPioneer as Tcl112); the signal sent
+  for it is the same except for the carrier and the pause.
+
 **Limits**
 
 - 5 s of air time per request, including all sends and pauses.
@@ -107,7 +139,7 @@ A code, sent to `<base>/ir/send` or `POST /api/ir/send`:
 {"timings":[9000,-4500,562,-1687,562],"modulation":38000,"times":1}
 ```
 
-or by protocol (names: `protocols` in the status):
+or by protocol ([list](#protocols), or `protocols` and `dataProtocols` in `GET /api/ir/status`):
 
 ```json
 {"protocol":"NEC","address":4,"command":8}
@@ -322,9 +354,10 @@ Host tests need a C compiler and Python 3, no other sources:
 
 ```sh
 sh host_test/run.sh        # code format, send generator, learning, commands, presets with file errors, discovery goldens, REST
+sh host_test/run_proto.sh  # protocol codec against reference signals, with jitter and noise; prints its size
 ```
 
-The script builds and runs them twice, with and without protocols; `XZG_IR_PROTOCOLS=0` or `=1` in front of it runs one build.
+The first script builds and runs its tests twice, with and without protocols; `XZG_IR_PROTOCOLS=0` or `=1` in front of it runs one build.
 
 They run with address and undefined-behaviour sanitizers. `UPDATE=1` writes new golden files. `driver/` needs hardware and is only built
 by the CI (`examples/basic` for the ESP32 and ESP32-S3).
@@ -337,7 +370,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHA
 
 GPL-3.0, see [LICENSE](LICENSE).
 
-The test codes in `host_test/vectors.h` come from the test suite of
+The test codes in `host_test/vectors.h` and part of `host_test/proto_vectors.h` come from the test suite of
 [home-assistant-libs/infrared-protocols](https://github.com/home-assistant-libs/infrared-protocols), MIT License, Copyright (c) 2026
 Home Assistant Team: [host_test/LICENSE.infrared-protocols](host_test/LICENSE.infrared-protocols).
 

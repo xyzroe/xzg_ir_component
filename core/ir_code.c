@@ -71,7 +71,7 @@ const char *ir_code_encode(ir_code_t *c)
     c->timings = t.timings;
     c->n = t.n;
     c->modulation = t.modulation;
-    if (!c->times) c->times = strcmp(ir_proto_name(c->proto->id), "Sony") ? 1 : 3; // Sony devices want three frames
+    if (!c->times) c->times = strncmp(ir_proto_name(c->proto->id), "Sony", 4) ? 1 : 3; // Sony devices want three frames
     return NULL;
 }
 

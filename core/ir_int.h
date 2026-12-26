@@ -110,7 +110,7 @@ bool ir_core_continuous(void);                             // receiver fitted an
 bool ir_core_wanted(void);                                 // reception wanted: continuous or learning
 bool ir_core_listen(void);                                 // the receiver has to run now: wanted and not muted by a sending
 uint32_t ir_core_mute_ms(void);                            // time until the mute ends, 0 = not muted, UINT32_MAX = sending
-void ir_core_status(ir_out_t *o);
+void ir_core_status(ir_out_t *o, bool lists);               // lists: with the names of the protocols (2 KB, only for GET)
 void ir_core_presets(ir_out_t *o);
 void ir_core_notify(const char *event, const char *json);
 void ir_core_settings(ir_settings_t *s);                   // any task

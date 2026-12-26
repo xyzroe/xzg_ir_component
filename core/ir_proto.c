@@ -60,9 +60,9 @@ typedef struct {
     const char *name;
     const uint8_t *prog;
     uint16_t hm, hs, m0, s0, m1, s1; // us
-    uint16_t gap;                    // after the frame, 100 us, 0 = pause of the sender
-    uint16_t mod;                    // 100 Hz
-    uint8_t flags;
+    uint32_t gap : 12;               // after the frame, 100 us, 0 = pause of the sender
+    uint32_t mod : 12;               // 100 Hz
+    uint32_t flags : 8;
 } def_t;
 #define PROG(...) (const uint8_t[]){__VA_ARGS__, O_END}
 #define PD(m, zero, one) m, zero, m, one

@@ -20,10 +20,10 @@ One format for MQTT, HTTP, preset files and export. A code is raw or a protocol 
 {"protocol":"NEC","address":4,"command":8,"times":1}
 {"protocol":"DaikinAc","data":"11DA2700C5","times":1}
 ```
-- `protocol`: a name from `protocols` in the status. `address` and `command`: whole numbers, both needed. Protocols of air conditioners take `data` instead: 1-64 bytes as hex text, without a model of temperature or mode.
-- `times`: default 1, for `Sony` 3. `modulation` is ignored, the protocol has its own carrier; answers show it.
+- `protocol`: a name from `protocols` of `GET /api/ir/status`. `address` and `command`: whole numbers, both needed. The protocols in `dataProtocols` (mostly air conditioners) take `data` instead: 1-64 bytes as hex text, without a model of temperature or mode.
+- `times`: default 1, for `Sony`, `Sony15` and `Sony20` 3. `modulation` is ignored, the protocol has its own carrier; answers show it.
 - Unknown names, missing or wrong fields: `badCode`. The timings are made when the code is sent.
-- Built without protocols (`CONFIG_XZG_IR_PROTOCOLS=n`): `protocols` is empty and protocol codes are refused with `noProtocols`. A preset file with a protocol code stays in the list with `"n":0` and can be deleted or overwritten, not sent, read or renamed; the export leaves it out.
+- Built without protocols (`CONFIG_XZG_IR_PROTOCOLS=n`): `protocols` and `dataProtocols` are empty and protocol codes are refused with `noProtocols`. A preset file with a protocol code stays in the list with `"n":0` and can be deleted or overwritten, not sent, read or renamed; the export leaves it out.
 
 ### Received
 ```json
@@ -53,12 +53,12 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 ### Status
 ```json
 {"tx":true,"rx":true,"listen":false,"state":"idle","preset":"New preset","name":"","count":7,"max":24,"bytes":9216,"maxBytes":49152,
- "storage":true,"learned":false,"last":68,"sent":41,"received":12,"errors":0,"err":"","protocols":["NEC","Sony"]}
+ "storage":true,"learned":false,"last":68,"sent":41,"received":12,"errors":0,"err":""}
 ```
 - `tx`, `rx`: part fitted. `listen`: the receiver is in use (`irRxPub` on, or learning); the short pauses while sending are not shown.
 - `state`: `idle`, `learning`, `learned` (a learned code waits for save), `sending`, `error` (the last command failed; until the next command).
 - `preset`: name of the selected preset or `New preset`. `name`: drafted name. `last`: number of timings of the last received code, 0 = none.
-- `protocols`: names this build can encode and decode (shortened here), empty when built without protocols.
+- Only `GET /api/ir/status` also has `"protocols":["NEC","Sony",...]` (codes with `address` and `command`) and `"dataProtocols":["DaikinAc",...]` (codes with `data`): all names this build can encode and decode, both empty when built without protocols. MQTT and SSE leave the two lists out (about 2 KB that never change).
 - `err`: reason of the last error, stays until the next error-free command (a successful `get` does not clear it) or a learned code.
 
 ### Commands
@@ -122,7 +122,7 @@ Received codes are compared with the presets while `irRxPub` is on.
 ## HTTP
 | Request | Answer |
 |---|---|
-| `GET /api/ir/status` `/presets` `/settings` | the objects above (settings without `event`) |
+| `GET /api/ir/status` `/presets` `/settings` | the objects above (settings without `event`; status with the two lists of [protocol names](#status)) |
 | `GET /api/ir/preset?id=3` or `?last=1` | the `preset` / `last` object |
 | `GET /api/ir/export` | `{"presets":[{"id":3,"name":"..","timings":[..],"modulation":38000,"times":1}, ...]}` (protocol codes with their fields instead of `timings`), sent as a download (`Content-Disposition`, `ir-presets.json`) |
 | `POST /api/ir/<command>` | the event object |
