@@ -5,7 +5,9 @@
 
 static const struct { const char *comp, *obj; bool tx, rx; } FIXED[IR_HA_FIXED] = { // needs tx / rx; both = any of them
     {"infrared", "ir_tx", true, false}, {"infrared", "ir_rx", false, true}, {"sensor", "ir_state", true, true},
-    {"select", "ir_preset"}, {"text", "ir_name"}, {"button", "ir_learn"}, {"button", "ir_save"}, {"button", "ir_delete"}, // 0.2: never wanted
+    // version 0.2: never wanted
+    {"select", "ir_preset", false, false}, {"text", "ir_name", false, false}, {"button", "ir_learn", false, false},
+    {"button", "ir_save", false, false}, {"button", "ir_delete", false, false},
 };
 
 const char *ir_ha_fixed_component(int i, const char **obj) { *obj = FIXED[i].obj; return FIXED[i].comp; }

@@ -214,6 +214,8 @@ static const char *tx_add(ir_code_t *c, int id) // takes the memory
     const char *e = ir_code_check(c);
     if (e) return e;
     if (s_jobs > QUEUE) return "busy";
+    int32_t *t = (c->n & 1) && c->n < IR_TIMINGS_MAX ? realloc(c->timings, (c->n + 1) * sizeof(*t)) : NULL;
+    if (t) { c->timings = t; t[c->n++] = -IR_REPEAT_GAP_US; } // the next code may follow at once: pause as between repeats
     s_job[s_jobs] = (job_t){*c, id};
     c->timings = NULL;
     c->proto = NULL;
@@ -557,17 +559,7 @@ static const char *dev_send(const char *js, int len, bool press, ir_out_t *o)
     if (!s_tx) return "noTx";
     e = ir_dev_plan(&q, press, c, &n);
     if (!e && s_jobs + n > QUEUE + 1) e = "busy"; // all or nothing
-    for (int i = 0; !e && i < n; i++)
-    {
-        if (i < n - 1 && (c[i].n & 1) && c[i].n < IR_TIMINGS_MAX) // the next one is another key: pause as between repeats
-        {
-            int32_t *t = realloc(c[i].timings, (c[i].n + 1) * sizeof(*t));
-            if (!t) { e = "noMem"; break; }
-            c[i].timings = t;
-            t[c[i].n++] = -IR_REPEAT_GAP_US;
-        }
-        e = ir_code_check(&c[i]);
-    }
+    for (int i = 0; !e && i < n; i++) e = ir_code_check(&c[i]);
     for (int i = 0; !e && i < n; i++) e = tx_add(&c[i], 0);
     for (int i = 0; i < IR_DEV_CODES; i++) ir_code_free(&c[i]);
     if (e) return e;

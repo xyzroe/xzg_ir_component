@@ -189,7 +189,7 @@ static bool st(const char *part) { return strstr(status(), part) != NULL; }
 static char *code_json(const int32_t *t, int n, int mod, const char *more)
 {
     ir_out_t o = {0};
-    const ir_code_t c = {(int32_t *)t, n, mod, 1};
+    const ir_code_t c = {(int32_t *)t, n, mod, 1, NULL};
     ir_out_raw(&o, "{");
     ir_out_code(&o, &c, true);
     ir_out_raw(&o, more);
@@ -253,7 +253,7 @@ static void t_vectors(void)
 static void t_generator(void)
 {
     int32_t t[] = {100, -70000, 40000};
-    const ir_code_t c = {t, 3, 0, 2};
+    const ir_code_t c = {t, 3, 0, 2, NULL};
     const int32_t want[] = {100, -32767, -32767, -4466, 32767, 7233, -32767, -7233, 100, -32767, -32767, -4466, 32767, 7233};
     ir_gen_t g;
     uint32_t h;
@@ -262,7 +262,7 @@ static void t_generator(void)
     for (; ir_gen_half(&g, &h); n++) OK(n < 14 && (int)(h & 0x7fff) * (h & 0x8000 ? 1 : -1) == want[n]);
     OK(n == 14);
     OK(ir_code_air_us(&c) == 2 * 110100 + 40000);
-    const ir_code_t d = {t, 2, 0, 3}; // ends with a space: no extra pause
+    const ir_code_t d = {t, 2, 0, 3, NULL}; // ends with a space: no extra pause
     int64_t sum = 0;
     ir_gen_init(&g, &d);
     while (ir_gen_half(&g, &h)) sum += h & 0x7fff;
@@ -354,7 +354,7 @@ static void t_commands(void)
     OK(s_renames == r); // identical: no write
     // run
     EQ(mq("cmd/run", "1"), "{\"event\":\"sending\",\"id\":1}");
-    OK(s_air.n == 3 && s_air.times == 2 && s_air.modulation == 36000 && s_duty == 33 && st("\"state\":\"sending\""));
+    OK(s_air.n == 4 && s_air.timings[3] == -IR_REPEAT_GAP_US && s_air.times == 2 && s_air.modulation == 36000 && s_duty == 33 && st("\"state\":\"sending\""));
     EQ(mq("cmd/run", "{\"name\":\"IR 2\"}"), "{\"event\":\"sending\",\"id\":2}");
     ir_core_tx_done();
     EQ(s_event, "{\"event\":\"sent\",\"id\":1}");
@@ -736,7 +736,7 @@ static void t_protocols(void)
     char *rx = strdup(s_received);
     golden("received.json", rx);
     EQ(mq("send", rx), "{\"event\":\"sending\"}");
-    OK(s_air.n == 67 && !memcmp(s_air.timings, NEC, 67 * 4));
+    OK(s_air.n == 68 && !memcmp(s_air.timings, NEC, 67 * 4));
     ir_core_tx_done();
     run(100);
     EQ(mq("cmd/save", rx), err("save", "badCode"));
@@ -819,7 +819,7 @@ static void t_protocols(void) // built without: raw works, protocol codes are re
     EQ(chk("{\"protocol\":[1]}"), "noProtocols");
     EQ(chk("{\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"timings\":[9]}"), "ok");
     int id = 0;
-    OK(!ir_store_put(&id, "TV", &(ir_code_t){(int32_t *)NEC, 67, 38000, 1}));
+    OK(!ir_store_put(&id, "TV", &(ir_code_t){(int32_t *)NEC, 67, 38000, 1, NULL}));
     snprintf(p, sizeof(p), "%s/1.json", s_root_);
     FILE *f = fopen(p, "w"); fputs("{\"id\":1,\"name\":\"TV\",\"modulation\":38000,\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"times\":2}", f); fclose(f);
     boot(true, true);
@@ -845,7 +845,7 @@ static void t_store(void)
     char p[128];
     fresh();
     int id = 0;
-    const ir_code_t nec = {(int32_t *)NEC, 67, 38000, 1};
+    const ir_code_t nec = {(int32_t *)NEC, 67, 38000, 1, NULL};
     ir_code_t c = {0};
     // power cut at every step of create, change and delete: old or new state, never a broken one, ids not used twice
     for (int op = 0; op < 3; op++)
@@ -861,7 +861,7 @@ static void t_store(void)
             {
                 s_cut = cut;
                 int n = op ? keep : 0;
-                const char *e = op == 2 ? ir_store_remove(keep) : ir_store_put(&n, "new", &(ir_code_t){(int32_t *)VEC[8].t, VEC[8].n, 38000, 1});
+                const char *e = op == 2 ? ir_store_remove(keep) : ir_store_put(&n, "new", &(ir_code_t){(int32_t *)VEC[8].t, VEC[8].n, 38000, 1, NULL});
                 _exit(e ? 1 : 0);
             }
             int ws;
@@ -895,7 +895,7 @@ static void t_store(void)
     for (int i = 0; i < 24; i++) { id = 0; char nm[8]; snprintf(nm, 8, "n%d", i); OK(!ir_store_put(&id, nm, &nec)); }
     EQ(mq("cmd/save", "{\"timings\":[1]}"), err("save", "noSpace"));
     OK(ir_store_bytes() == 24 * 512);
-    const ir_code_t big = {(int32_t *)VEC[8].t, VEC[8].n, 38000, 1}; // 8 KB on flash
+    const ir_code_t big = {(int32_t *)VEC[8].t, VEC[8].n, 38000, 1, NULL}; // 8 KB on flash
     int fit = 0;
     for (int i = 1; i <= 24; i++) { id = i; char nm[8]; snprintf(nm, 8, "n%d", i - 1); fit += !ir_store_put(&id, nm, &big); }
     OK(fit == 4 && ir_store_bytes() <= 48 * 1024); // 4 x 8 KB + 20 x 512 B; a fifth would be 50.5 KB

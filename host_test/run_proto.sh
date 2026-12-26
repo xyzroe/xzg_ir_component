@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
-W="-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Istub -I../include -I../core"
+W="-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Werror=missing-field-initializers -Istub -I../include -I../core"
 ${CC:-cc} $W -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -o build/test_proto test_proto.c ../core/ir_proto.c
 ./build/test_proto
 ${CC:-cc} $W -Os -c ../core/ir_proto.c -o build/ir_proto.o

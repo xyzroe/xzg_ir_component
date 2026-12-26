@@ -213,9 +213,9 @@ static void t_dev_control(void)
     EQ(mq("cmd/set", "{\"dev\":15,\"on\":true}"), STATE(15, FAN("true", "1", "false")));
     OK(drain() == 0);
     EQ(mq("cmd/set", "{\"dev\":15,\"speed\":3,\"osc\":true}"), STATE(15, FAN("true", "3", "true")));
-    OK(air() == 11 && s_air.n == 2 && s_air.timings[1] == -40000); // pause before the next key
+    OK(air() == 11 && s_air.n == 2 && s_air.timings[1] == -40000); // pause before the next code
     ir_core_tx_done();
-    OK(air() == 12 && s_air.n == 1 && drain() == 1);
+    OK(air() == 12 && s_air.n == 2 && drain() == 1);
     EQ(mq("cmd/set", "{\"dev\":15,\"speed\":0}"), STATE(15, FAN("false", "3", "true")));
     OK(air() == 8 && drain() == 1);
     EQ(mq("cmd/set", "{\"dev\":15,\"speed\":4}"), err("set", "badValue"));

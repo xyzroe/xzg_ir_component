@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 mkdir -p build
 for B in ${BUILDS:-11 10 00}; do
     P=${B%?} C=${B#?}
-    F="-std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -fsanitize=address,undefined -DIR_HOST_TEST -DCONFIG_XZG_IR_PROTOCOLS=$P -DCONFIG_XZG_IR_CLIMATE=$C -Istub -I../include -I../core"
+    F="-std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Werror=missing-field-initializers -fsanitize=address,undefined -DIR_HOST_TEST -DCONFIG_XZG_IR_PROTOCOLS=$P -DCONFIG_XZG_IR_CLIMATE=$C -Istub -I../include -I../core"
     CODEC=
     [ "$P" = 1 ] && CODEC=../core/ir_proto.c
     [ "$C" = 1 ] && CODEC="$CODEC ../core/ir_ac.c"
