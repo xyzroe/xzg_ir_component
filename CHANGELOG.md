@@ -5,6 +5,25 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Added
+
+- Codes by protocol: `{"protocol":"NEC","address":4,"command":8}` or, for air conditioners, `"data":"<hex>"`, in the same places as raw
+  codes (send, save, preset files, export). Received codes still have `timings`; a recognised one also has its protocol fields, and
+  repeat frames of a held key are published with `"repeat":true`.
+- `CONFIG_XZG_IR_PROTOCOLS` (default on) builds all of this in or leaves it out. `GET /api/ir/status` lists the names:
+  `protocols` (address and command) and `dataProtocols` (data).
+- 152 protocols, see the README.
+- Received codes carry `preset` and `name` of the preset they match (while `irRxPub` is on).
+- Callback `received` in `xzg_ir_config_t`: every received code, independent of MQTT and its rate limit.
+- `save` with `"raw":true` stores timings instead of the protocol.
+
+### Changed
+
+- `save` with `"last":true` and the save button store a recognised code by its protocol.
+- `ir_code_t` has a new last field `proto`: initialise the struct by field names or with zeros. Raw presets and requests work as before.
+
 ## [0.1.1] - 2026-12-25
 
 ### Changed

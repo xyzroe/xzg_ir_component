@@ -15,9 +15,9 @@
 
 ## 📖 About
 
-`xzg_ir_component` drives an IR LED and an IR receiver module with the RMT peripheral of an ESP32 / ESP32-S3. It works with raw
-timings only: there is no protocol decoding on the device, a code is a list of on / off times plus the carrier frequency. MQTT, the
-REST API and the preset files use the same JSON format.
+`xzg_ir_component` drives an IR LED and an IR receiver module with the RMT peripheral of an ESP32 / ESP32-S3. A code is a list
+of on / off times plus the carrier frequency (raw), or a protocol with its fields. MQTT, the REST API and the preset files use the same
+JSON format.
 
 It is written in C for the [XZG firmware](https://github.com/xyzroe/XZG), but has **no dependency on the application**: it owns no MQTT
 client, web server, settings or pins. The application passes a config struct and a few function tables, see
@@ -25,11 +25,13 @@ client, web server, settings or pins. The application passes a config struct and
 
 > [!NOTE]
 > **Hardware status:** sending and receiving are verified on a classic ESP32 (LED to own receiver, Home Assistant and HOMEd over MQTT).
-> Not yet verified: ESP32-S3 on hardware, a real remote or IR appliance, range and carrier frequency.
+> Not yet verified: ESP32-S3 on hardware, a real remote or IR appliance (also for the protocols), range and carrier frequency.
 
 ## ⭐ Features
 
 - Sending of raw codes: up to 1024 timings, carrier 20-60 kHz or none, up to 10 sends per request
+- Protocols: codes are encoded and decoded on the device; what is not recognised stays raw. Can be left out of the build
+- Received codes are matched with the presets and passed to the application by a callback, for its own automations
 - Learning, also of codes with several frames (air conditioners); a held key is cut to at most 3 identical frames
 - Up to 24 named presets in 48 KB by default (both configurable) on a filesystem of the application. Files are replaced atomically
   (fsync + rename), so a power cut leaves the old or the new preset
@@ -59,6 +61,43 @@ Both can be inverted in the config (`tx_inverted`, `rx_inverted`).
 
 Less RMT memory is used when other drivers occupy it; on the ESP32 this also shortens the longest received frame.
 
+### Protocols
+
+152 protocols, all built in or left out together by `CONFIG_XZG_IR_PROTOCOLS`. Not decoded = still received, stored and sent as raw timings.
+
+<details><summary>71 with address and command</summary>
+
+NEC, Samsung32, LG28, LG2, Sony, Sony15, Sony20, RC5, RC6, RC6A, RC6A31, JVC, Panasonic, Kaseikyo, Denon, Sharp, Pioneer\*, NEC32,
+Samsung, Samsung36, SamsungAH\*, LG32, Marantz, RCA, Nikai, Sanyo, Aiwa, NEC16\*, Mitsubishi16, Mitsubishi2, GEAC, Proton, Dish, Dyson,
+DysonCool, CanalSat, CanalSatLD, Gobox, Hob2Hood, Roomba, MagiQuestLegacy, Symphony, Whynter, RCMM12, RCMM24, RCMM32, Milestag2,
+GICable, LegoPF, Inax, Zepeal, Metz, EliteScreens, Bose, Arris, Gorenje, WowWee, Nokia\*, Thomson\*, RECS80\*, RECS80Ext\*, FDC\*, RCCar\*,
+Nikon, Kathrein\*, Telefunken\*, Vincent\*, Technics\*, Pentax\*, IRMP16\*, Samsung48\*
+
+</details>
+<details><summary>81 with data bytes (mostly air conditioners; no model of temperature or mode, no checksum calculation)</summary>
+
+MagiQuest, XMP, Lutron, Toto, PanasonicAc, PanasonicAc32, DaikinAc, DaikinArc, DaikinArcQuery, DaikinBrc, Daikin64, Daikin128,
+Daikin152, Daikin160, Daikin200, Daikin216, Daikin312, Mitsubishi, Mitsubishi112, Mitsubishi136, MitsubishiHeavy88, MitsubishiHeavy152,
+HitachiAc424, HitachiAc1, HitachiAc, FujitsuAc, SharpAc, Teknopoint, SanyoAc152, SanyoAc88, SanyoAc, Coolix, Midea, Midea24,
+ToshibaRac, BoschAc, Toshiba, Gree, GreeYap1f, Noblex, Teco, Whirlpool, SamsungAc, SamsungAc21, Ballu, Delonghi, DelonghiAc, Technibel,
+Kelon, Mirage, CarrierAc, CarrierAc40, CarrierAc84, CarrierAc128, Haier, Tcl112, PdPioneer28, PdPioneer, Islandaire, Airton, Argo,
+Voltas, Trotec, Trotec3550, Zhlt01, Neoclima, Goodweather, Transcold, Remko, Amcor, Airwell, Corona, Vestel, Ecoclim, Truma, Rhoss,
+York, BluestarHeavy, Eurom, Ira211, Aeha
+
+</details>
+
+- Verification: 136 are compared with reference signals of
+  [infrared-protocols](https://github.com/home-assistant-libs/infrared-protocols) or
+  [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) in the host tests; the 16 marked with \* are only checked by
+  encoding and decoding again.
+- On an ESP32 each protocol was also sent with the own LED and received again: 148 of 152 were recognised: 116 while
+  listening with the default settings, the rest while learning or with a longer `irIdle`. Not recognised: CanalSat (pulses too short for
+  the receiver module) and HitachiAc424, SanyoAc88, PdPioneer28 (longer than the 384 timings an ESP32 can receive). None of this is a test with the real remote or device.
+- Codes of several parts (air conditioners): a pause longer than `irIdle` ends a frame, so with the default of 10 ms the parts arrive one
+  by one, and a part can look like another protocol. For such remotes set `irIdle` to 32, or learn the code: learning joins the parts.
+- Some protocols look the same on the air. The more common name is reported then (Pioneer as NEC, PdPioneer as Tcl112); the signal sent
+  for it is the same except for the carrier and the pause.
+
 **Limits**
 
 - 5 s of air time per request, including all sends and pauses.
@@ -73,7 +112,7 @@ Use the component as a git dependency in the `idf_component.yml` of your main co
 dependencies:
   xyzroe/xzg_ir_component:
     git: https://github.com/xyzroe/xzg_ir_component.git
-    version: v0.1.1 # tag, branch or commit
+    version: v0.2.0 # tag, branch or commit
 ```
 
 It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
@@ -103,6 +142,12 @@ A code, sent to `<base>/ir/send` or `POST /api/ir/send`:
 
 ```json
 {"timings":[9000,-4500,562,-1687,562],"modulation":38000,"times":1}
+```
+
+or by protocol ([list](#protocols), or `protocols` and `dataProtocols` in `GET /api/ir/status`):
+
+```json
+{"protocol":"NEC","address":4,"command":8}
 ```
 
 A complete project is in [examples/basic](examples/basic):
@@ -137,6 +182,7 @@ conditions: [Discovery](docs/IR_INTERFACES.md#discovery).
 | Symbol | Default | Meaning |
 |---|---|---|
 | `XZG_IR` | y | build the component; only offered on chips with RMT (`SOC_RMT_SUPPORTED`) |
+| `XZG_IR_PROTOCOLS` | y | encode, decode and match protocols. Off: raw timings only, protocol codes are refused with `noProtocols` |
 | `XZG_IR_TASK_STACK` | 5120 | stack of the worker task, bytes |
 | `XZG_IR_TASK_PRIO` | 6 | priority of the worker task (1-20) |
 | `XZG_IR_MIN_FREE_HEAP` | 40000 | free internal heap needed to start the IR parts, bytes; below it only the presets work |
@@ -175,6 +221,7 @@ The component does not store them: the application gets `settings_changed()` and
 | `settings` | start values, `IR_SETTINGS_DEFAULT` or the stored ones; if one is out of range, all defaults are used |
 | `settings_changed` | store the new settings (command `settings`; not called for `xzg_ir_set_settings()`) |
 | `notify` | browser events `ir_status` and `ir_event` with their JSON |
+| `received` | every received code as JSON, see [For the application](docs/IR_INTERFACES.md#for-the-application); must not block |
 
 The struct and the `root` text are copied. The callbacks run in the worker task: keep them short.
 
@@ -298,10 +345,14 @@ ir_http_register(server, &hooks);
 Component archive in `examples/basic` (ESP-IDF v6.1.1, default options, `idf.py size-components`), bytes. The RMT and GPIO drivers of
 ESP-IDF are not included.
 
-| Chip | Flash code | IRAM | Static RAM |
-|---|---|---|---|
-| ESP32 | 21183 | 719 | 780 |
-| ESP32-S3 | 21340 | 699 | 764 |
+| Chip | `XZG_IR_PROTOCOLS` | Flash code | Flash data | IRAM | Static RAM |
+|---|---|---|---|---|---|
+| ESP32 | y | 28491 | 5578 | 733 | 827 |
+| ESP32 | n | 23082 | 353 | 733 | 827 |
+| ESP32-S3 | y | 28622 | 5578 | 713 | 811 |
+| ESP32-S3 | n | 23221 | 353 | 713 | 811 |
+
+The protocols cost 10.6 KB of flash and no static RAM (debug optimisation; 10.1 KB with `-Os`).
 
 Heap, calculated from the code: the task stack (5 KB) and, with a receiver, the frame buffers (3.8 KB on the ESP32, 8 KB on the
 ESP32-S3). Requests, codes and discovery messages are allocated while they are processed. Heap use has not been measured on a board yet.
@@ -312,7 +363,10 @@ Host tests need a C compiler and Python 3, no other sources:
 
 ```sh
 sh host_test/run.sh        # code format, send generator, learning, commands, presets with file errors, discovery goldens, REST
+sh host_test/run_proto.sh  # protocol codec against reference signals, with jitter and noise; prints its size
 ```
+
+The first script builds and runs its tests twice, with and without protocols; `XZG_IR_PROTOCOLS=0` or `=1` in front of it runs one build.
 
 They run with address and undefined-behaviour sanitizers. `UPDATE=1` writes new golden files. `driver/` needs hardware and is only built
 by the CI (`examples/basic` for the ESP32 and ESP32-S3).
@@ -325,7 +379,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHA
 
 GPL-3.0, see [LICENSE](LICENSE).
 
-The test codes in `host_test/vectors.h` come from the test suite of
+The test codes in `host_test/vectors.h` and part of `host_test/proto_vectors.h` come from the test suite of
 [home-assistant-libs/infrared-protocols](https://github.com/home-assistant-libs/infrared-protocols), MIT License, Copyright (c) 2026
 Home Assistant Team: [host_test/LICENSE.infrared-protocols](host_test/LICENSE.infrared-protocols).
 

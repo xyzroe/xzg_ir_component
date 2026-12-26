@@ -5,6 +5,12 @@ menu "XZG IR"
         default y
         help
             Builds xzg_ir_component (contract: docs/IR_INTERFACES.md). Off: no code of this component is linked.
+    config XZG_IR_PROTOCOLS
+        bool "IR protocol encode / decode"
+        depends on XZG_IR
+        default y
+        help
+            Codes and presets by protocol (NEC, Sony, ...), not only as raw timings. Off: smaller, raw timings only.
     config XZG_IR_TASK_STACK
         int "Stack of the worker task, bytes"
         depends on XZG_IR

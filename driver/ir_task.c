@@ -72,7 +72,7 @@ static void handle(msg_t *m)
         break;
     case M_SEND:
         ir_core_send(&m->code);
-        free(m->code.timings); // NULL when the queue took it
+        ir_code_free(&m->code); // empty when the queue took it
         break;
     case M_CONNECT: ir_pub_connect(); break;
     case M_BIRTH: ir_pub_birth(); break;
@@ -191,12 +191,16 @@ esp_err_t xzg_ir_start(const xzg_ir_config_t *cfg)
 esp_err_t xzg_ir_send(const ir_code_t *code)
 {
     msg_t m = {.kind = M_SEND};
-    if (!code || ir_code_check(code)) return ESP_ERR_INVALID_ARG;
+    if (!code || (!code->proto && ir_code_check(code))) return ESP_ERR_INVALID_ARG;
     if (!s_q || !ir_core_tx()) return ESP_ERR_INVALID_STATE;
-    if (!ir_code_copy(&m.code, code)) return ESP_ERR_NO_MEM;
-    if (post(&m, 0)) return ESP_OK;
-    free(m.code.timings);
-    return ESP_ERR_NO_MEM;
+    ir_code_t c = *code;
+    if (c.proto) c.timings = NULL; // made from the protocol
+    if (!ir_code_copy(&m.code, &c)) return ESP_ERR_NO_MEM;
+    const char *e = ir_code_encode(&m.code);
+    if (!e) e = ir_code_check(&m.code);
+    if (!e && post(&m, 0)) return ESP_OK;
+    ir_code_free(&m.code);
+    return e && strcmp(e, "noMem") ? ESP_ERR_INVALID_ARG : ESP_ERR_NO_MEM;
 }
 
 void xzg_ir_get_settings(ir_settings_t *out) { ir_core_settings(out); }

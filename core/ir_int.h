@@ -1,6 +1,22 @@
 #pragma once
 // Internal interfaces. Everything here except ir_out / ir_json / ir_code runs in one task (the worker): no locks.
 #include "xzg_ir.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
+// ---- protocols: the only place that knows the build switch; without it the calls below disappear ----
+#if CONFIG_XZG_IR_PROTOCOLS
+#include "ir_proto.h"
+#else
+static inline int ir_proto_find(const char *name, int len) { return 0; }
+static inline const char *ir_proto_name(int id) { return NULL; }
+static inline bool ir_proto_has_data(int id) { return false; }
+static inline const char *ir_proto_check(const ir_proto_t *p) { return "noProtocols"; }
+static inline const char *ir_proto_encode(const ir_proto_t *p, ir_code_t *out) { return "noProtocols"; }
+static inline bool ir_proto_decode(const int32_t *t, int n, ir_proto_t *out) { return false; }
+static inline uint32_t ir_proto_hash(const ir_proto_t *p) { return 0; }
+#endif
 
 // ---- growing text buffer ----
 typedef struct { char *p; size_t n, cap; bool fail; } ir_out_t;
@@ -8,15 +24,20 @@ void ir_out_raw(ir_out_t *o, const char *s);
 void ir_out_mem(ir_out_t *o, const char *s, size_t n);
 void ir_out_str(ir_out_t *o, const char *s);              // quoted + escaped
 void ir_out_fmt(ir_out_t *o, const char *fmt, ...) __attribute__((format(printf, 2, 3))); // < 128 bytes
-void ir_out_code(ir_out_t *o, const ir_code_t *c, bool times); // "timings":[..],"modulation":..[,"times":..]
+// received: all that is known, "timings":[..],"modulation":..[,"protocol":..]; else the stored form with "times", timings only when raw
+void ir_out_code(ir_out_t *o, const ir_code_t *c, bool received);
+void ir_out_proto(ir_out_t *o, const ir_proto_t *p);      // ,"protocol":..,"address":..,"command":.. or "data":".."
 void ir_out_free(ir_out_t *o);
 
-// ---- codes ----
+// ---- codes: inside the component every code has timings; proto says what they mean ----
 const char *ir_code_check(const ir_code_t *c);            // NULL = good, else reason
 int64_t ir_code_air_us(const ir_code_t *c);               // with repeats and pauses
 int64_t ir_timings_us(const int32_t *t, int n);
 bool ir_code_copy(ir_code_t *dst, const ir_code_t *src);  // frees dst first
 void ir_code_free(ir_code_t *c);
+const char *ir_code_encode(ir_code_t *c);                 // proto -> timings, n, modulation, times when 0; no proto: nothing
+bool ir_code_repeats(const ir_code_t *c, const int32_t *t, int n); // the code is this frame, once or repeated
+uint32_t ir_frame_hash(const int32_t *t, int n);          // first frame, only shorter / same / longer: hardly depends on the tolerance
 bool ir_frames_equal(const int32_t *a, int na, const int32_t *b, int nb);
 // RMT words (level bit 15/31, 15 bit us) -> timings: starts and ends with a mark. Returns the count, capped at max.
 int ir_symbols_to_timings(const uint32_t *sym, int nsym, int32_t *out, int max);
@@ -27,12 +48,14 @@ void ir_gen_init(ir_gen_t *g, const ir_code_t *c);
 bool ir_gen_half(ir_gen_t *g, uint32_t *half);            // false = finished
 
 // ---- requests ----
-enum { IR_H_TIMINGS = 1, IR_H_MOD = 2, IR_H_TIMES = 4, IR_H_ID = 8, IR_H_NAME = 16, IR_H_LAST = 32 };
+enum { IR_H_TIMINGS = 1, IR_H_MOD = 2, IR_H_TIMES = 4, IR_H_ID = 8, IR_H_NAME = 16, IR_H_LAST = 32,
+       IR_H_PROTO = 64, IR_H_ADDR = 128, IR_H_CMD = 256, IR_H_DATA = 512 }; // PROTO + TIMINGS: a received code, timings are used
 typedef struct { // the irXxx settings are read by ir_json_settings()
     unsigned has;
     ir_code_t code;
+    ir_proto_t proto;
     int id;
-    bool last;
+    bool last, raw;
     char name[IR_NAME_BYTES + 1];
 } ir_req_t;
 const char *ir_json_req(const char *js, int len, ir_req_t *r); // JSON object -> request, NULL = good; ir_req_free() always
@@ -45,7 +68,15 @@ bool ir_name_clean(char *name);                            // trims; false = not
 bool ir_settings_ok(const ir_settings_t *s);
 
 // ---- presets ----
-typedef struct { uint16_t id, n; uint32_t modulation, size; uint8_t times; bool ha; char *name; } ir_preset_t; // ha = config to send
+#define IR_PROTO_OFF 255 // protocol preset in a build without protocols: listed, cannot be used
+typedef struct {
+    uint16_t id, n;
+    uint32_t modulation, size;
+    uint32_t hash, address, command; // hash: of the protocol code, else ir_frame_hash()
+    uint8_t times, proto;            // proto 0 = raw
+    bool ha;                         // config to send
+    char *name;
+} ir_preset_t;
 enum { IR_DISC_HA = 1, IR_DISC_HOMED = 2 };
 void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_free)(void));
 void ir_store_close(void);                                 // host tests: forget everything
@@ -67,7 +98,7 @@ void ir_store_set_disc(unsigned bits);
 // ---- command layer ----
 void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx);
 const char *ir_core_exec(const char *name, const char *js, int len, bool async, ir_out_t *out); // reason or NULL
-const char *ir_core_send(ir_code_t *c);                   // xzg_ir_send(): takes the timings
+const char *ir_core_send(ir_code_t *c);                   // xzg_ir_send(): takes the memory
 void ir_core_reject(const char *cmd, const char *reason);
 void ir_core_frame(const int32_t *t, int n, int64_t start_us, bool cut);
 void ir_core_tx_done(void);
@@ -79,7 +110,7 @@ bool ir_core_continuous(void);                             // receiver fitted an
 bool ir_core_wanted(void);                                 // reception wanted: continuous or learning
 bool ir_core_listen(void);                                 // the receiver has to run now: wanted and not muted by a sending
 uint32_t ir_core_mute_ms(void);                            // time until the mute ends, 0 = not muted, UINT32_MAX = sending
-void ir_core_status(ir_out_t *o);
+void ir_core_status(ir_out_t *o, bool lists);               // lists: with the names of the protocols (2 KB, only for GET)
 void ir_core_presets(ir_out_t *o);
 void ir_core_notify(const char *event, const char *json);
 void ir_core_settings(ir_settings_t *s);                   // any task
