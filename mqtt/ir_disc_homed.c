@@ -1,5 +1,6 @@
-// HOMEd: one retained device definition for homed-custom >= 2.2.0
+// HOMEd: retained device definitions for homed-custom >= 2.2.0, one for the gateway and one per virtual device
 #include <stdio.h>
+#include <string.h>
 #include "ir_disc.h"
 
 static void bind(ir_out_t *o, const ir_disc_ctx_t *c, const char *name, const char *in, const char *in_pat, const char *out, const char *out_pat)
@@ -20,50 +21,120 @@ static void bind(ir_out_t *o, const ir_disc_ctx_t *c, const char *name, const ch
     ir_out_raw(o, "}");
 }
 
-void ir_homed_device(ir_out_t *o, const ir_disc_ctx_t *c)
+static void head(ir_out_t *o, const ir_disc_ctx_t *c, const char *name) // ... "exposes":[
 {
-    const ir_preset_t *p;
     char b[96];
-    snprintf(b, sizeof(b), "%s IR", c->id);
     ir_out_raw(o, "{\"name\":");
-    ir_out_str(o, b);
+    ir_out_str(o, name);
     snprintf(b, sizeof(b), "%s/status", c->base);
     ir_out_raw(o, ",\"real\":true,\"availabilityTopic\":");
     ir_out_str(o, b);
-    ir_out_raw(o, ",\"exposes\":[\"irCode\",\"irPreset\"");
-    if (c->rx) ir_out_raw(o, ",\"irSave\"");
-    ir_out_raw(o, ",\"irDelete\",\"irState\"");
-    for (int i = 0; c->tx && (p = ir_store_at(i)); i++) ir_out_fmt(o, ",\"irRun%u\"", p->id);
-    ir_out_raw(o, "],\"options\":{\"irCode\":{\"title\":\"IR code\"}"
-                  ",\"irPreset\":{\"type\":\"select\",\"title\":\"Preset\",\"enum\":[\"" IR_NEW_PRESET "\"");
-    for (int i = 0; (p = ir_store_at(i)); i++) { ir_out_raw(o, ","); ir_out_str(o, p->name); }
-    ir_out_raw(o, "],\"control\":true}");
-    if (c->rx) ir_out_raw(o, ",\"irSave\":{\"type\":\"button\",\"title\":\"Save learned code\"}");
-    ir_out_raw(o, ",\"irDelete\":{\"type\":\"button\",\"title\":\"Delete preset\"}"
-                  ",\"irState\":{\"type\":\"sensor\",\"title\":\"Status\",\"diagnostic\":true}");
-    for (int i = 0; c->tx && (p = ir_store_at(i)); i++)
-    {
-        ir_out_fmt(o, ",\"irRun%u\":{\"type\":\"button\",\"title\":", p->id);
-        ir_out_str(o, p->name);
-        ir_out_raw(o, ",\"icon\":\"mdi:remote\",\"control\":true}");
-    }
-    ir_out_raw(o, "},\"bindings\":{");
+    ir_out_raw(o, ",\"exposes\":[");
+}
+
+void ir_homed_device(ir_out_t *o, const ir_disc_ctx_t *c)
+{
+    char b[96];
+    snprintf(b, sizeof(b), "%s IR", c->id);
+    head(o, c, b);
+    ir_out_raw(o, "\"irCode\",\"irState\"],\"options\":{\"irCode\":{\"title\":\"IR code\"}"
+                  ",\"irState\":{\"type\":\"sensor\",\"title\":\"Status\",\"diagnostic\":true}},\"bindings\":{");
     bind(o, c, "irCode", c->rx ? "/ir/received" : NULL, NULL, c->tx ? "/ir/send" : NULL, NULL);
     if (c->rx) { ir_out_raw(o, ","); bind(o, c, "learn", NULL, NULL, "/ir/cmd/learn", NULL); }
     ir_out_raw(o, ",");
-    bind(o, c, "irPreset", "/ir/status", "{{ json.preset }}", "/ir/cmd/select", NULL);
-    if (c->rx) { ir_out_raw(o, ","); bind(o, c, "irSave", NULL, NULL, "/ir/cmd/save", NULL); }
-    ir_out_raw(o, ",");
-    bind(o, c, "irDelete", NULL, NULL, "/ir/cmd/delete", NULL);
-    ir_out_raw(o, ",");
     bind(o, c, "irState", "/ir/status", "{{ json.state }}", NULL, NULL);
-    for (int i = 0; c->tx && (p = ir_store_at(i)); i++)
+    ir_out_raw(o, "}}");
+}
+
+// A key as button: a name of HOMEd must not have a "_" with text behind it (that is its number of a channel)
+static void key_id(char b[IR_KEY_BYTES + 8], const char *k)
+{
+    snprintf(b, IR_KEY_BYTES + 8, "irKey-%s", k);
+    for (char *p = b; *p; p++)
+        if (*p == '_') *p = '-';
+}
+
+// A value both ways: .../set/<field> and <field> of .../state
+static void value(ir_out_t *o, const ir_disc_ctx_t *c, int id, const char *name, const char *field, const char *in_pat, const char *out_pat)
+{
+    char in[32], set[40], pat[32];
+    snprintf(in, sizeof(in), "/ir/dev/%d/state", id);
+    snprintf(set, sizeof(set), "/ir/dev/%d/set/%s", id, field);
+    snprintf(pat, sizeof(pat), "{{ json.%s }}", field);
+    bind(o, c, name, in, in_pat ? in_pat : pat, set, out_pat);
+}
+
+static void words(ir_out_t *o, const char *name, const char *const *w, unsigned mask)
+{
+    ir_out_fmt(o, "\"%s\":{\"type\":\"select\",\"enum\":", name);
+    ir_out_words(o, w, mask);
+    ir_out_raw(o, "}");
+}
+
+void ir_homed_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c)
+{
+    const ir_ac_caps_t *a = &d->caps;
+    const bool ac = d->kind == IR_DEV_AC, fan = d->kind == IR_DEV_FAN, speed = fan && d->speeds > 1, osc = fan && ir_dev_key(d, "osc");
+    char b[IR_NAME_BYTES + 96];
+    snprintf(b, sizeof(b), "%s (%s d%d)", d->name, c->id, id); // HOMEd refuses a second device with the same name
+    head(o, c, b);
+    ir_out_raw(o, ac ? "\"thermostat\"" : fan ? "\"switch\"" : "");
+    if (speed) ir_out_raw(o, ",\"speed\"");
+    if (osc) ir_out_raw(o, ",\"oscillation\"");
+    const char *sep = fan ? "," : "";
+    // the buttons three times: exposes, options, bindings
+    for (int i = 0; !ac && i < d->nkeys; i++)
     {
-        char n[16], id[8];
-        snprintf(n, sizeof(n), "irRun%u", p->id);
-        snprintf(id, sizeof(id), "%u", p->id);
-        ir_out_raw(o, ",");
-        bind(o, c, n, NULL, NULL, "/ir/cmd/run", id);
+        if (!ir_fan_button(d, d->keys[i].k)) continue;
+        key_id(b, d->keys[i].k);
+        ir_out_fmt(o, "%s\"%s\"", sep, b);
+        sep = ",";
+    }
+    ir_out_raw(o, "],\"options\":{");
+    if (ac)
+    {
+        const char *m[IR_AC_MODES + 1];
+        memcpy(m, ir_ac_modes, sizeof(m));
+        m[IR_AC_FAN] = "fan"; // the word of HOMEd
+        words(o, "systemMode", m, a->modes);
+        if (a->tmax) ir_out_fmt(o, ",\"targetTemperature\":{\"type\":\"number\",\"min\":%u,\"max\":%u,\"step\":%s,\"unit\":\"°C\"}", a->tmin, a->tmax, a->half ? "0.5" : "1");
+        if (a->fans) { ir_out_raw(o, ","); words(o, "fanMode", ir_ac_fans, a->fans); }
+        if (a->swings) { ir_out_raw(o, ","); words(o, "swingMode", ir_ac_swings, a->swings); }
+    }
+    if (fan) ir_out_raw(o, "\"switch\":{\"icon\":\"mdi:fan\"}");
+    if (speed) ir_out_fmt(o, ",\"speed\":{\"type\":\"number\",\"min\":1,\"max\":%d,\"control\":true}", d->speeds);
+    if (osc) ir_out_raw(o, ",\"oscillation\":{\"type\":\"toggle\",\"control\":true}");
+    sep = fan ? "," : "";
+    for (int i = 0; !ac && i < d->nkeys; i++)
+    {
+        if (!ir_fan_button(d, d->keys[i].k)) continue;
+        key_id(b, d->keys[i].k);
+        ir_out_fmt(o, "%s\"%s\":{\"type\":\"button\",\"title\":", sep, b);
+        ir_key_title(o, &d->keys[i]);
+        ir_out_raw(o, ",\"icon\":\"mdi:remote\",\"control\":true}");
+        sep = ",";
+    }
+    ir_out_raw(o, "},\"bindings\":{");
+    if (ac)
+    {
+        value(o, c, id, "systemMode", "mode", "{{ fan if json.mode == fan_only else json.mode }}", "{{ fan_only if value == fan else value }}");
+        if (a->tmax) { ir_out_raw(o, ","); value(o, c, id, "targetTemperature", "temp", NULL, NULL); }
+        if (a->fans) { ir_out_raw(o, ","); value(o, c, id, "fanMode", "fan", NULL, NULL); }
+        if (a->swings) { ir_out_raw(o, ","); value(o, c, id, "swingMode", "swing", NULL, NULL); }
+    }
+    if (fan) value(o, c, id, "status", "on", "{{ on if json.on == true else off }}", "{{ true if value == on else false }}");
+    if (speed) { ir_out_raw(o, ","); value(o, c, id, "speed", "speed", NULL, NULL); }
+    if (osc) { ir_out_raw(o, ","); value(o, c, id, "oscillation", "osc", NULL, NULL); }
+    sep = fan ? "," : "";
+    char leaf[32];
+    snprintf(leaf, sizeof(leaf), "/ir/dev/%d/press", id);
+    for (int i = 0; !ac && i < d->nkeys; i++)
+    {
+        if (!ir_fan_button(d, d->keys[i].k)) continue;
+        key_id(b, d->keys[i].k);
+        ir_out_raw(o, sep);
+        bind(o, c, b, NULL, NULL, leaf, d->keys[i].k);
+        sep = ",";
     }
     ir_out_raw(o, "}}");
 }
