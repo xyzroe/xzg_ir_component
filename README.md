@@ -15,9 +15,9 @@
 
 ## 📖 About
 
-`xzg_ir_component` drives an IR LED and an IR receiver module with the RMT peripheral of an ESP32 / ESP32-S3. It works with raw
-timings only: there is no protocol decoding on the device, a code is a list of on / off times plus the carrier frequency. MQTT, the
-REST API and the preset files use the same JSON format.
+`xzg_ir_component` drives an IR LED and an IR receiver module with the RMT peripheral of an ESP32 / ESP32-S3. A code is a list
+of on / off times plus the carrier frequency (raw), or a protocol with its fields. MQTT, the REST API and the preset files use the same
+JSON format.
 
 It is written in C for the [XZG firmware](https://github.com/xyzroe/XZG), but has **no dependency on the application**: it owns no MQTT
 client, web server, settings or pins. The application passes a config struct and a few function tables, see
@@ -30,6 +30,8 @@ client, web server, settings or pins. The application passes a config struct and
 ## ⭐ Features
 
 - Sending of raw codes: up to 1024 timings, carrier 20-60 kHz or none, up to 10 sends per request
+- Protocols: codes are encoded and decoded on the device; what is not recognised stays raw. Can be left out of the build
+- Received codes are matched with the presets and passed to the application by a callback, for its own automations
 - Learning, also of codes with several frames (air conditioners); a held key is cut to at most 3 identical frames
 - Up to 24 named presets in 48 KB by default (both configurable) on a filesystem of the application. Files are replaced atomically
   (fsync + rename), so a power cut leaves the old or the new preset
@@ -105,6 +107,12 @@ A code, sent to `<base>/ir/send` or `POST /api/ir/send`:
 {"timings":[9000,-4500,562,-1687,562],"modulation":38000,"times":1}
 ```
 
+or by protocol (names: `protocols` in the status):
+
+```json
+{"protocol":"NEC","address":4,"command":8}
+```
+
 A complete project is in [examples/basic](examples/basic):
 
 ```sh
@@ -137,6 +145,7 @@ conditions: [Discovery](docs/IR_INTERFACES.md#discovery).
 | Symbol | Default | Meaning |
 |---|---|---|
 | `XZG_IR` | y | build the component; only offered on chips with RMT (`SOC_RMT_SUPPORTED`) |
+| `XZG_IR_PROTOCOLS` | y | encode, decode and match protocols. Off: raw timings only, protocol codes are refused with `noProtocols` |
 | `XZG_IR_TASK_STACK` | 5120 | stack of the worker task, bytes |
 | `XZG_IR_TASK_PRIO` | 6 | priority of the worker task (1-20) |
 | `XZG_IR_MIN_FREE_HEAP` | 40000 | free internal heap needed to start the IR parts, bytes; below it only the presets work |
@@ -175,6 +184,7 @@ The component does not store them: the application gets `settings_changed()` and
 | `settings` | start values, `IR_SETTINGS_DEFAULT` or the stored ones; if one is out of range, all defaults are used |
 | `settings_changed` | store the new settings (command `settings`; not called for `xzg_ir_set_settings()`) |
 | `notify` | browser events `ir_status` and `ir_event` with their JSON |
+| `received` | every received code as JSON, see [For the application](docs/IR_INTERFACES.md#for-the-application); must not block |
 
 The struct and the `root` text are copied. The callbacks run in the worker task: keep them short.
 
@@ -313,6 +323,8 @@ Host tests need a C compiler and Python 3, no other sources:
 ```sh
 sh host_test/run.sh        # code format, send generator, learning, commands, presets with file errors, discovery goldens, REST
 ```
+
+The script builds and runs them twice, with and without protocols; `XZG_IR_PROTOCOLS=0` or `=1` in front of it runs one build.
 
 They run with address and undefined-behaviour sanitizers. `UPDATE=1` writes new golden files. `driver/` needs hardware and is only built
 by the CI (`examples/basic` for the ESP32 and ESP32-S3).

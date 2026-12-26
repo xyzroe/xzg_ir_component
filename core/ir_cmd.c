@@ -9,6 +9,9 @@ static const char *TAG = "ir";
 #define QUEUE 4            // codes waiting behind the one being sent
 #define NOISE_MIN 6        // shorter frames are noise (or NEC repeat marks)
 #define RX_PER_S 5         // published codes per second
+#define REPEATS_PER_S 3    // ... of them repeat frames of a held key: leave room for another key
+#define REPEAT_MS 200      // longest time from a code to its repeat frame
+#define MATCH_READS 4      // raw codes: preset files compared for one received code
 #define JOIN_WAIT_MS 500   // learning: longest following frame, it is reported only when it is complete
 #define SAME_MAX 3         // a held key sends the same frame again and again: enough
 
@@ -23,6 +26,8 @@ static int s_jobs;
 static int64_t s_tx_to = -1;                      // end of the last sending, us; -1 = none yet, INT64_MAX = running
 
 static ir_code_t s_last, s_learned;
+static int s_match;                               // preset of s_last, 0 = none
+static uint32_t s_last_ms;                        // time of s_last or its last repeat frame
 static int s_sel;                                 // selected preset, 0 = none
 static char s_draft[IR_NAME_BYTES + 1];
 static const char *s_err;                         // last error
@@ -98,7 +103,7 @@ void ir_core_init(const xzg_ir_config_t *cfg, bool tx, bool rx)
     s_tx_to = -1;
     ir_code_free(&s_last);
     ir_code_free(&s_learned);
-    s_sel = 0;
+    s_sel = s_match = 0;
     s_draft[0] = 0;
     s_listen = ir_core_wanted();
     s_err = NULL;
@@ -125,8 +130,15 @@ void ir_core_status(ir_out_t *o)
     ir_out_fmt(o, ",\"count\":%d,\"max\":%u,\"bytes\":%lu,\"maxBytes\":%lu", ir_store_count(), s_cfg.max_presets,
                (unsigned long)ir_store_bytes(), (unsigned long)s_cfg.max_bytes);
     ir_out_fmt(o, ",\"storage\":%s,\"learned\":%s,\"last\":%u", B(ir_store_ready()), B(s_learned.n), s_last.n);
-    ir_out_fmt(o, ",\"sent\":%lu,\"received\":%lu,\"errors\":%lu,\"err\":\"%s\"}", (unsigned long)s_n_sent, (unsigned long)s_n_rx,
+    ir_out_fmt(o, ",\"sent\":%lu,\"received\":%lu,\"errors\":%lu,\"err\":\"%s\",\"protocols\":[", (unsigned long)s_n_sent, (unsigned long)s_n_rx,
                (unsigned long)s_n_err, s_err ? s_err : "");
+    const char *n;
+    for (int i = 1; (n = ir_proto_name(i)); i++)
+    {
+        if (i > 1) ir_out_raw(o, ",");
+        ir_out_str(o, n);
+    }
+    ir_out_raw(o, "]}");
 #undef B
 }
 
@@ -138,7 +150,9 @@ void ir_core_presets(ir_out_t *o)
     {
         ir_out_fmt(o, "%s{\"id\":%u,\"name\":", i ? "," : "", p->id);
         ir_out_str(o, p->name);
-        ir_out_fmt(o, ",\"n\":%u,\"modulation\":%lu,\"times\":%u}", p->n, (unsigned long)p->modulation, p->times);
+        ir_out_fmt(o, ",\"n\":%u,\"modulation\":%lu", p->n, (unsigned long)p->modulation);
+        if (p->proto && p->proto != IR_PROTO_OFF) ir_out_proto(o, &(ir_proto_t){.id = p->proto, .address = p->address, .command = p->command});
+        ir_out_fmt(o, ",\"times\":%u}", p->times);
     }
     ir_out_raw(o, "]");
 }
@@ -191,7 +205,7 @@ static void tx_next(void)
     }
 }
 
-static const char *tx_add(ir_code_t *c, int id) // takes the timings
+static const char *tx_add(ir_code_t *c, int id) // takes the memory
 {
     if (!s_tx) return "noTx";
     if (s_cfg.blocked && s_cfg.blocked()) return "blocked";
@@ -200,6 +214,7 @@ static const char *tx_add(ir_code_t *c, int id) // takes the timings
     if (s_jobs > QUEUE) return "busy";
     s_job[s_jobs] = (job_t){*c, id};
     c->timings = NULL;
+    c->proto = NULL;
     return s_jobs++ ? NULL : (tx_next(), NULL);
 }
 
@@ -231,24 +246,95 @@ void ir_core_tx_done(void)
 }
 
 // ---- receiving ----
-static void publish_received(void)
+static void out_received(ir_out_t *o, const ir_code_t *c)
+{
+    const ir_preset_t *p = ir_store_id(s_match);
+    ir_out_code(o, c, true);
+    if (p)
+    {
+        ir_out_fmt(o, ",\"preset\":%u,\"name\":", p->id);
+        ir_out_str(o, p->name);
+    }
+    ir_out_raw(o, "}");
+}
+
+static void publish_received(const ir_code_t *c, bool mqtt)
 {
     ir_out_t o = {0};
+    if (!mqtt && !s_cfg.received) return;
     ir_out_raw(&o, "{");
-    ir_out_code(&o, &s_last, false);
-    ir_out_raw(&o, "}");
-    if (!o.fail) ir_pub_received(o.p, o.n);
+    out_received(&o, c);
+    if (!o.fail && mqtt) ir_pub_received(o.p, o.n);
+    if (!o.fail && s_cfg.received) s_cfg.received(o.p, o.n);
     ir_out_free(&o);
+}
+
+static bool rate_ok(int max)
+{
+    const uint32_t now = ir_now_ms();
+    if (now - s_rate_ms >= 1000) { s_rate_ms = now; s_rate_n = 0; }
+    if (s_rate_n >= max) return false;
+    s_rate_n++;
+    return true;
+}
+
+// Preset of s_last. Protocol codes: exact. Raw codes: files of the same length are compared with tolerance, the most likely first.
+static int match(void)
+{
+    const ir_preset_t *p;
+    int reads = 0;
+    if (!s_last.n || !ir_core_continuous()) return 0;
+    if (s_last.proto)
+    {
+        const uint32_t h = ir_proto_hash(s_last.proto);
+        for (int i = 0; (p = ir_store_at(i)); i++)
+            if (p->hash == h) return p->id;
+        return 0;
+    }
+    const uint32_t h = ir_frame_hash(s_last.timings, s_last.n);
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; (p = ir_store_at(i)) && reads < MATCH_READS; i++)
+        {
+            // one or more frames of n timings with a pause between them (and at the end)
+            if (p->proto || !p->n || (p->n + 1) / 2 * 2 % (s_last.n + 1) || (p->hash == h) != !pass) continue;
+            ir_code_t c = {0};
+            const bool same = !ir_store_load(p->id, &c) && ir_code_repeats(&c, s_last.timings, s_last.n);
+            ir_code_free(&c);
+            if (same) return p->id;
+            reads++;
+        }
+    return 0;
 }
 
 static bool set_last(const int32_t *t, int n)
 {
     ir_settings_t s;
+    ir_proto_t p;
     ir_core_settings(&s);
-    const ir_code_t c = {.timings = (int32_t *)t, .n = n, .modulation = s.rx_hz, .times = 1};
+    ir_code_t c = {.timings = (int32_t *)t, .n = n, .modulation = s.rx_hz, .times = 1};
+    if (ir_proto_decode(t, n, &p) && !p.repeat)
+    {
+        ir_code_t e = {.proto = &p}; // carrier and usual repeats of the protocol; also: it can be sent
+        if (!ir_code_encode(&e)) { c.proto = &p; c.modulation = e.modulation; c.times = e.times; }
+        free(e.timings);
+    }
     s_n_rx++;
     ir_pub_status();
-    return ir_code_copy(&s_last, &c);
+    if (!ir_code_copy(&s_last, &c)) return false;
+    s_last_ms = ir_now_ms();
+    s_match = match();
+    return true;
+}
+
+static void repeat_frame(const int32_t *t, int n) // held key: published with the fields of its code, which stays the last one
+{
+    ir_proto_t p;
+    if (!s_last.proto || ir_now_ms() - s_last_ms > REPEAT_MS || !ir_proto_decode(t, n, &p) || !p.repeat) return;
+    s_last_ms = ir_now_ms();
+    p = *s_last.proto;
+    p.repeat = true;
+    const ir_code_t c = {.timings = (int32_t *)t, .n = n, .modulation = s_last.modulation, .proto = &p};
+    publish_received(&c, rate_ok(REPEATS_PER_S));
 }
 
 static void learn_done(void)
@@ -258,7 +344,7 @@ static void learn_done(void)
     if (!ok) { ir_core_reject("learn", "noMem"); return; }
     ir_out_t o = {0};
     s_err = NULL;
-    publish_received();
+    publish_received(&s_last, true);
     ir_out_fmt(&o, "{\"event\":\"learned\",\"n\":%u}", s_learned.n);
     event(&o);
     ir_out_free(&o);
@@ -292,7 +378,8 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
 {
     ir_settings_t s;
     ir_core_settings(&s);
-    if (n < NOISE_MIN || !ir_core_listen()) return; // the second: the receiver should be off
+    if (!ir_core_listen()) return; // the receiver should be off
+    if (n < NOISE_MIN) { if (!cut && !s_learning) repeat_frame(t, n); return; }
     const int64_t dur = ir_timings_us(t, n);
     if (cut)
     {
@@ -303,10 +390,7 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
     const ir_code_t c = {.timings = (int32_t *)t, .n = n, .times = 1};
     if (ir_code_check(&c)) return;
     if (s_learning) { learn_frame(t, n, start, dur, s.join); return; }
-    if (!set_last(t, n)) return;
-    const uint32_t now = ir_now_ms();
-    if (now - s_rate_ms >= 1000) { s_rate_ms = now; s_rate_n = 0; }
-    if (s_rate_n++ < RX_PER_S) publish_received();
+    if (set_last(t, n)) publish_received(&s_last, rate_ok(RX_PER_S));
 }
 
 void ir_core_tick(void)
@@ -350,12 +434,20 @@ static void auto_name(char out[IR_NAME_BYTES + 1])
 
 static bool name_ok(char *name) { return ir_name_clean(name) && strcmp(name, IR_NEW_PRESET); }
 
+static void keep(ir_code_t *c, const ir_preset_t *p) // learned again, same kind of code: what the receiver cannot know
+{
+    if (!p || p->proto != (c->proto ? c->proto->id : 0)) return;
+    if (!c->proto) c->modulation = p->modulation;
+    c->times = p->times;
+}
+
 static const char *store(int *id, const char *name, const ir_code_t *c, const char *ev, ir_out_t *o)
 {
     const ir_preset_t *was = ir_store_id(*id);
     const bool renamed = !was || strcmp(was->name, name);
     const char *e = ir_store_put(id, name, c);
     if (e) return e;
+    s_match = match();
     if (*id == s_sel && renamed) snprintf(s_draft, sizeof(s_draft), "%s", name);
     changed(renamed ? *id : 0);
     ir_out_fmt(o, "{\"event\":\"%s\",\"id\":%d,\"name\":", ev, *id);
@@ -382,9 +474,8 @@ static const char *save_pressed(ir_out_t *o)
     if (e && !s_learned.n) return e;
     if (s_learned.n)
     {
-        const ir_preset_t *p = ir_store_id(id);
         ir_code_t n = s_learned;
-        if (p) { n.modulation = p->modulation; n.times = p->times; }
+        keep(&n, ir_store_id(id));
         if (ir_code_check(&n)) n.times = 1; // repeats of the old code do not fit the longer one
         e = ir_code_copy(&c, &n) ? NULL : "noMem";
     }
@@ -414,21 +505,25 @@ static const char *save_json(ir_req_t *q, ir_out_t *o)
     if (!name_ok(q->name)) return "badName";
     ir_code_t c = {0};
     const char *e = NULL;
+    const unsigned type = q->has & (IR_H_TIMINGS | IR_H_PROTO);
+    if (type == (IR_H_TIMINGS | IR_H_PROTO)) return "badCode"; // which one?
     if (q->has & IR_H_LAST)
     {
         if (!s_last.n) return "noLast";
         if (!ir_code_copy(&c, &s_last)) return "noMem";
-        if (p) { c.modulation = p->modulation; c.times = p->times; }
+        if (q->raw) c.times = 1; // the timings have all frames
     }
-    else if (q->has & IR_H_TIMINGS)
+    else if (type)
     {
         c = q->code;
         q->code.timings = NULL;
-        if (p) { c.modulation = p->modulation; c.times = p->times; }
+        q->code.proto = NULL;
     }
     else if (!p) return "badTimings";
     else if ((e = ir_store_load(id, &c))) return e;
-    if (q->has & IR_H_MOD) c.modulation = q->code.modulation;
+    if (q->raw) { free(c.proto); c.proto = NULL; }
+    if (type || (q->has & IR_H_LAST)) keep(&c, p);
+    if ((q->has & IR_H_MOD) && !c.proto) c.modulation = q->code.modulation;
     if (q->has & IR_H_TIMES) c.times = q->code.times;
     e = store(&id, q->name, &c, "saved", o);
     ir_code_free(&c);
@@ -481,7 +576,7 @@ static const char *preset_json(int id, const char *ev, ir_out_t *o)
     ir_out_fmt(o, "\"id\":%d,\"name\":", id);
     ir_out_str(o, ir_store_id(id)->name);
     ir_out_raw(o, ",");
-    ir_out_code(o, &c, true);
+    ir_out_code(o, &c, false);
     ir_out_raw(o, "}");
     ir_code_free(&c);
     return NULL;
@@ -562,8 +657,7 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
         {
             if (!s_last.n) return "noLast";
             ir_out_raw(o, "{\"event\":\"last\",");
-            ir_out_code(o, &s_last, false);
-            ir_out_raw(o, "}");
+            out_received(o, &s_last);
             return NULL;
         }
         return (e = find(q, &id)) ? e : preset_json(id, "preset", o);

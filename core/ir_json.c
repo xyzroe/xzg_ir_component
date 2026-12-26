@@ -44,12 +44,30 @@ void ir_out_str(ir_out_t *o, const char *s)
     }
     ir_out_mem(o, "\"", 1);
 }
-void ir_out_code(ir_out_t *o, const ir_code_t *c, bool times)
+void ir_out_proto(ir_out_t *o, const ir_proto_t *p)
 {
-    ir_out_raw(o, "\"timings\":[");
-    for (int i = 0; i < c->n; i++) ir_out_fmt(o, i ? ",%ld" : "%ld", (long)c->timings[i]);
-    ir_out_fmt(o, "],\"modulation\":%lu", (unsigned long)c->modulation);
-    if (times) ir_out_fmt(o, ",\"times\":%u", c->times ? c->times : 1);
+    ir_out_raw(o, ",\"protocol\":");
+    ir_out_str(o, ir_proto_name(p->id));
+    if (!ir_proto_has_data(p->id)) ir_out_fmt(o, ",\"address\":%lu,\"command\":%lu", (unsigned long)p->address, (unsigned long)p->command);
+    else if (p->len)
+    {
+        ir_out_raw(o, ",\"data\":\"");
+        for (int i = 0; i < p->len; i++) ir_out_fmt(o, "%02X", p->data[i]);
+        ir_out_raw(o, "\"");
+    }
+    if (p->repeat) ir_out_raw(o, ",\"repeat\":true");
+}
+void ir_out_code(ir_out_t *o, const ir_code_t *c, bool received)
+{
+    if (received || !c->proto)
+    {
+        ir_out_raw(o, "\"timings\":[");
+        for (int i = 0; i < c->n; i++) ir_out_fmt(o, i ? ",%ld" : "%ld", (long)c->timings[i]);
+        ir_out_raw(o, "],");
+    }
+    ir_out_fmt(o, "\"modulation\":%lu", (unsigned long)c->modulation);
+    if (c->proto) ir_out_proto(o, c->proto);
+    if (!received) ir_out_fmt(o, ",\"times\":%u", c->times ? c->times : 1);
 }
 void ir_out_free(ir_out_t *o) { free(o->p); memset(o, 0, sizeof(*o)); }
 
@@ -73,11 +91,11 @@ static bool word(rd_t *r, const char *w)
     return true;
 }
 
-static int hex4(rd_t *r)
+static int hex(rd_t *r, int n) // n digits, -1 = bad
 {
     int v = 0;
-    if (r->e - r->p < 4) return -1;
-    for (int i = 0; i < 4; i++)
+    if (r->e - r->p < n) return -1;
+    while (n--)
     {
         const char c = *r->p++;
         const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
@@ -107,13 +125,13 @@ static int str(rd_t *r, char *out, size_t cap)
             if (f) u[0] = to[f - from];
             else if (c == 'u')
             {
-                long v = hex4(r);
+                long v = hex(r, 4);
                 if (v <= 0) return -1; // \u0000 would cut the text
                 if (v >= 0xD800 && v < 0xDC00)
                 {
                     if (r->e - r->p < 6 || r->p[0] != '\\' || r->p[1] != 'u') return -1;
                     r->p += 2;
-                    const int lo = hex4(r);
+                    const int lo = hex(r, 4);
                     if (lo < 0xDC00 || lo > 0xDFFF) return -1;
                     v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00);
                 }
@@ -166,6 +184,16 @@ static bool num(rd_t *r, long *v)
     if (*end || d > 1e9 || d < -1e9 || d != (double)(long)d) return false;
     *v = (long)d;
     return true;
+}
+
+static bool u32(rd_t *r, uint32_t *v)
+{
+    uint64_t x = 0;
+    ws(r);
+    const char *s = r->p;
+    for (; r->p < r->e && *r->p >= '0' && *r->p <= '9' && x <= UINT32_MAX; r->p++) x = x * 10 + (*r->p - '0');
+    *v = (uint32_t)x;
+    return r->p > s && x <= UINT32_MAX;
 }
 
 static bool skip(rd_t *r) // any value
@@ -242,6 +270,34 @@ static const char *req_field(rd_t *r, const char *key, void *arg)
         q->has |= IR_H_TIMINGS;
         return timings(r, &q->code);
     }
+    if (!strcmp(key, "protocol"))
+    {
+        char b[32];
+        q->has |= IR_H_PROTO;
+        if (!ir_proto_name(1)) return skip(r) ? NULL : "badJson"; // refused at the end: the name of the preset may follow
+        return str(r, b, sizeof(b)) == 1 && (q->proto.id = ir_proto_find(b, strlen(b))) ? NULL : "badCode";
+    }
+    if (ir_proto_name(1) && (!strcmp(key, "address") || !strcmp(key, "command")))
+    {
+        const bool a = key[0] == 'a';
+        q->has |= a ? IR_H_ADDR : IR_H_CMD;
+        return u32(r, a ? &q->proto.address : &q->proto.command) ? NULL : "badCode";
+    }
+    if (ir_proto_name(1) && !strcmp(key, "data"))
+    {
+        char b[IR_DATA_MAX * 2 + 1];
+        if (str(r, b, sizeof(b)) != 1) return "badCode";
+        const int l = strlen(b);
+        rd_t h = {b, b + l};
+        q->has |= IR_H_DATA;
+        q->proto.len = l / 2;
+        for (int i = 0, x; i < l / 2; i++)
+        {
+            if ((x = hex(&h, 2)) < 0) return "badCode";
+            q->proto.data[i] = x;
+        }
+        return l && !(l & 1) ? NULL : "badCode";
+    }
     if (!strcmp(key, "modulation"))
     {
         if (word(r, "null")) return NULL; // absent
@@ -272,10 +328,11 @@ static const char *req_field(rd_t *r, const char *key, void *arg)
         q->has |= IR_H_NAME;
         return k > 0 ? NULL : k < 0 ? "badJson" : "badName";
     }
-    if (!strcmp(key, "last"))
+    if (!strcmp(key, "last") || !strcmp(key, "raw"))
     {
-        q->last = word(r, "true");
-        if (!q->last && !word(r, "false")) return "badValue";
+        bool *b = key[0] == 'l' ? &q->last : &q->raw;
+        *b = word(r, "true");
+        if (!*b && !word(r, "false")) return "badValue";
         if (q->last) q->has |= IR_H_LAST;
         return NULL;
     }
@@ -287,7 +344,12 @@ const char *ir_json_req(const char *js, int len, ir_req_t *q)
     memset(q, 0, sizeof(*q));
     q->code.modulation = IR_MOD_DEFAULT;
     q->code.times = 1;
-    return object(js, len, req_field, q);
+    const char *e = object(js, len, req_field, q);
+    if (e || (q->has & (IR_H_PROTO | IR_H_TIMINGS)) != IR_H_PROTO) return e;
+    if (!ir_proto_name(1)) return "noProtocols";
+    if ((q->has & (IR_H_ADDR | IR_H_CMD | IR_H_DATA)) != (ir_proto_has_data(q->proto.id) ? IR_H_DATA : IR_H_ADDR | IR_H_CMD)) return "badCode";
+    const ir_code_t c = {.times = (q->has & IR_H_TIMES) ? q->code.times : 0, .proto = &q->proto};
+    return ir_code_copy(&q->code, &c) ? ir_code_encode(&q->code) : "noMem";
 }
 void ir_req_free(ir_req_t *q) { ir_code_free(&q->code); }
 

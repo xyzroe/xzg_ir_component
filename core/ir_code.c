@@ -41,19 +41,56 @@ const char *ir_code_check(const ir_code_t *c)
 
 void ir_code_free(ir_code_t *c)
 {
+    free(c->proto);
     free(c->timings);
     memset(c, 0, sizeof(*c));
 }
 
 bool ir_code_copy(ir_code_t *dst, const ir_code_t *src)
 {
-    int32_t *t = malloc(sizeof(int32_t) * (src->n ? src->n : 1));
-    if (!t) return false;
-    if (src->n) memcpy(t, src->timings, sizeof(int32_t) * src->n);
-    free(dst->timings);
-    *dst = *src;
-    dst->timings = t;
+    ir_code_t c = *src;
+    const size_t n = src->timings ? src->n * sizeof(*c.timings) : 0;
+    c.timings = n ? malloc(n) : NULL;
+    c.proto = src->proto ? malloc(sizeof(*c.proto)) : NULL;
+    if ((n && !c.timings) || (src->proto && !c.proto)) { ir_code_free(&c); return false; }
+    if (n) memcpy(c.timings, src->timings, n);
+    if (c.proto) *c.proto = *src->proto;
+    ir_code_free(dst);
+    *dst = c;
     return true;
+}
+
+const char *ir_code_encode(ir_code_t *c)
+{
+    if (!c->proto) return NULL;
+    ir_code_t t = {0};
+    const char *e = ir_proto_check(c->proto);
+    if (!e) e = ir_proto_encode(c->proto, &t);
+    if (e) { free(t.timings); return e; }
+    free(c->timings);
+    c->timings = t.timings;
+    c->n = t.n;
+    c->modulation = t.modulation;
+    if (!c->times) c->times = strcmp(ir_proto_name(c->proto->id), "Sony") ? 1 : 3; // Sony devices want three frames
+    return NULL;
+}
+
+bool ir_code_repeats(const ir_code_t *c, const int32_t *t, int n)
+{
+    for (int i = 0; i < c->n; i += n + 1) // + 1: the pause
+        if (c->n - i < n || !ir_frames_equal(c->timings + i, n, t, n)) return false;
+    return true;
+}
+
+uint32_t ir_frame_hash(const int32_t *t, int n)
+{
+    uint32_t h = 2166136261u; // FNV-1a
+    for (int i = 2; i < n && t[i] > -5000; i++)
+    {
+        const int32_t a = abs(t[i - 2]), b = abs(t[i]);
+        h = (h ^ (b * 5 < a * 4 ? 0 : a * 5 < b * 4 ? 2 : 1)) * 16777619u;
+    }
+    return h;
 }
 
 bool ir_frames_equal(const int32_t *a, int na, const int32_t *b, int nb)

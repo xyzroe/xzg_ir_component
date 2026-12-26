@@ -3,6 +3,9 @@
 `T` = base topic of the host's MQTT client (`XZG`).
 
 ## Code
+One format for MQTT, HTTP, preset files and export. A code is raw or a protocol code; the field `protocol` makes the difference.
+
+### Raw
 ```json
 {"timings":[9000,-4500,562,-1687,562],"modulation":38000,"times":1}
 ```
@@ -12,12 +15,31 @@
 - At most 5 s of air time per request, including `times` and pauses.
 - `repeat_count` and unknown keys are ignored. Home Assistant already puts the repeats into `timings`.
 
+### Protocol
+```json
+{"protocol":"NEC","address":4,"command":8,"times":1}
+{"protocol":"DaikinAc","data":"11DA2700C5","times":1}
+```
+- `protocol`: a name from `protocols` in the status. `address` and `command`: whole numbers, both needed. Protocols of air conditioners take `data` instead: 1-64 bytes as hex text, without a model of temperature or mode.
+- `times`: default 1, for `Sony` 3. `modulation` is ignored, the protocol has its own carrier; answers show it.
+- Unknown names, missing or wrong fields: `badCode`. The timings are made when the code is sent.
+- Built without protocols (`CONFIG_XZG_IR_PROTOCOLS=n`): `protocols` is empty and protocol codes are refused with `noProtocols`. A preset file with a protocol code stays in the list with `"n":0` and can be deleted or overwritten, not sent, read or renamed; the export leaves it out.
+
+### Received
+```json
+{"timings":[9000,-4500,562,-562,562],"modulation":38000,"protocol":"NEC","address":4,"command":8,"preset":3,"name":"TV power"}
+```
+- `timings` and `modulation` are always there, the protocol fields only for a recognised code.
+- `"repeat":true`: repeat frame of a held key (NEC). `timings` are those of the short frame, the fields those of the key. It does not become the last code.
+- `preset`, `name`: the preset with this code, see [Matching](#matching).
+- `send` takes such an object as it is and sends its `timings`. `save` refuses a code with both `timings` and `protocol` (`badCode`).
+
 ## MQTT
 | Topic | Dir | Retained | Content |
 |---|---|---|---|
 | `T/ir/status` | out | yes | see below |
-| `T/ir/presets` | out | yes | `[{"id":3,"name":"TV power","n":68,"modulation":38000,"times":1}]` |
-| `T/ir/received` | out | no | `{"timings":[..],"modulation":38000}` |
+| `T/ir/presets` | out | yes | `[{"id":3,"name":"TV power","n":68,"modulation":38000,"times":1}]`; protocol codes also have `protocol` and, without `data`, `address` and `command` |
+| `T/ir/received` | out | no | a [received](#received) code |
 | `T/ir/event` | out | no | result of each command |
 | `T/ir/send` | in | - | a code |
 | `T/ir/cmd/<name>` | in | - | a command |
@@ -31,11 +53,12 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 ### Status
 ```json
 {"tx":true,"rx":true,"listen":false,"state":"idle","preset":"New preset","name":"","count":7,"max":24,"bytes":9216,"maxBytes":49152,
- "storage":true,"learned":false,"last":68,"sent":41,"received":12,"errors":0,"err":""}
+ "storage":true,"learned":false,"last":68,"sent":41,"received":12,"errors":0,"err":"","protocols":["NEC","Sony"]}
 ```
 - `tx`, `rx`: part fitted. `listen`: the receiver is in use (`irRxPub` on, or learning); the short pauses while sending are not shown.
 - `state`: `idle`, `learning`, `learned` (a learned code waits for save), `sending`, `error` (the last command failed; until the next command).
 - `preset`: name of the selected preset or `New preset`. `name`: drafted name. `last`: number of timings of the last received code, 0 = none.
+- `protocols`: names this build can encode and decode (shortened here), empty when built without protocols.
 - `err`: reason of the last error, stays until the next error-free command (a successful `get` does not clear it) or a learned code.
 
 ### Commands
@@ -47,7 +70,8 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 | `run` | `3`, `{"id":3}`, `{"name":"TV power"}` | send a preset |
 | `learn` | any; `false` stops | wait up to 30 s for a code |
 | `save` | `{"name":..,"timings":[..],"modulation":..,"times":..}` | create; without a name: `IR <id>` |
-| `save` | `{"name":..,"last":true}` | create from the last received code |
+| `save` | `{"name":..,"protocol":..,"address":..,"command":..,"times":..}` | the same with a protocol code |
+| `save` | `{"name":..,"last":true}` | create from the last received code: as protocol code when it was recognised, else raw. `"raw":true` always stores the timings |
 | `save` | `{"id":3, ...}` | change; missing fields stay as they are; `"last":true` takes the last received code |
 | `save` | anything that is not a JSON object or a number (a button press) | the learned code into the selected preset, with the drafted name; no preset selected = a new one; nothing learned = only the name of the selected preset. Nothing learned and nothing selected: `noLast`. A bare number: `badJson` |
 | `rename` | `{"id":3,"name":".."}` | rename |
@@ -64,33 +88,43 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 {"event":"learning"}            {"event":"learned","n":68}     {"event":"learnStopped"}
 {"event":"saved","id":3,"name":"TV power"}   {"event":"renamed","id":3,"name":".."}   {"event":"deleted","id":3}
 {"event":"preset","id":3,"name":"TV power","timings":[..],"modulation":38000,"times":1}
-{"event":"last","timings":[..],"modulation":38000}
+{"event":"preset","id":4,"name":"TV mute","modulation":38000,"protocol":"NEC","address":4,"command":9,"times":1}
+{"event":"last","timings":[..],"modulation":38000}   and the other fields of a received code
 {"event":"selected","id":3,"name":"TV power"}  (id 0 = New preset)   {"event":"name","name":".."}
 {"event":"settings","irDuty":33, ...}
 {"event":"error","cmd":"save","reason":"noSpace"}
 ```
-Reasons: `badJson` `badTimings` `badName` `badValue` `nameUsed` `notFound` `noLast` `busy` `blocked` `noTx` `noRx` `noSpace` `noStorage` `tooLong` `timeout` (nothing learned in 30 s) `noMem` `unknownCmd` `sendFailed`.
+Reasons: `badJson` `badTimings` `badCode` `noProtocols` `badName` `badValue` `nameUsed` `notFound` `noLast` `busy` `blocked` `noTx` `noRx` `noSpace` `noStorage` `tooLong` `timeout` (nothing learned in 30 s) `noMem` `unknownCmd` `sendFailed`.
 
 Over HTTP `get` publishes no event. All other commands publish their result on MQTT and SSE too.
 
 ### Details
 - Names: 1-32 characters (up to 96 bytes UTF-8), unique (`nameUsed`), spaces at the ends are removed. `New preset` is reserved; it, control characters and invalid UTF-8 are refused (`badName`; `badJson` for an unescaped control character inside JSON).
-- Learning again (`save` button, `last`, or `timings` for an existing `id`) keeps the carrier and `times` of the preset unless they are given.
+- Learning again (`save` button, `last`, or `timings` for an existing `id`) keeps the carrier (raw) and `times` of the preset unless they are given, if the preset was raw and the new code is too, or both have the same protocol.
 - The learned code is used up by a successful save. A second press then only changes the name.
 - While learning, at most 3 identical frames in a row are joined (held key). The result comes `irJoin` + 500 ms after the last frame; with `irJoin` 0 at once.
-- Frames below 6 timings are noise. At most 5 received codes per second are published, all are counted.
+- Frames below 6 timings are noise, except repeat frames within 200 ms after their code. At most 5 received codes per second are published, repeat frames only among the first 3; all codes are counted, repeat frames are not.
 - `irRxPub` = listen continuously, default `false`. Off: the receiver hardware is stopped and runs only while learning (started by `learn`, stopped by a learned code, an error, `learn` `false` or after 30 s). Nothing else is received, counted or published; the learned code still goes to `T/ir/received`.
 - The receiver is stopped before a code is sent and starts again `irMute` ms after the end of the last one (repeats and waiting codes included), also while learning. A code that was being received then is dropped and learning waits for a new one; so is the rest of a code that began before the receiver started.
 - `irMute` 0 leaves the receiver on while sending: for a loopback test of the own transmitter.
 - Four codes can wait behind the one being sent, then `busy`.
 - `T/ir/status` with a new preset name is held back until the select options were announced to Home Assistant.
 
+### Matching
+Received codes are compared with the presets while `irRxPub` is on.
+- Recognised code: exact, the protocol and all fields. A raw preset that holds a code of a known protocol is found too.
+- Other codes: raw presets of the same length, each timing with a tolerance of 25 % + 100 µs. A preset with several equal frames (a held key was learned) matches one frame. At most 4 preset files are compared for a code, the most similar presets first.
+- A raw code of several different frames (some air conditioners) is received frame by frame and matches no preset.
+
+### For the application
+`received(json, n)` in `xzg_ir_config_t` gets every received code with the JSON of `T/ir/received`, also without MQTT and above the limit of 5 per second. It runs in the worker task and must not block: copy the text to a queue. A preset is sent with `xzg_ir_command("run", "{\"id\":3}", 8, NULL)`.
+
 ## HTTP
 | Request | Answer |
 |---|---|
 | `GET /api/ir/status` `/presets` `/settings` | the objects above (settings without `event`) |
 | `GET /api/ir/preset?id=3` or `?last=1` | the `preset` / `last` object |
-| `GET /api/ir/export` | `{"presets":[{"id":3,"name":"..","timings":[..],"modulation":38000,"times":1}, ...]}`, sent as a download (`Content-Disposition`, `ir-presets.json`) |
+| `GET /api/ir/export` | `{"presets":[{"id":3,"name":"..","timings":[..],"modulation":38000,"times":1}, ...]}` (protocol codes with their fields instead of `timings`), sent as a download (`Content-Disposition`, `ir-presets.json`) |
 | `POST /api/ir/<command>` | the event object |
 
 Errors: the `error` object with status 400, 404 (`notFound`, `noLast`, `unknownCmd`), 409 (`busy`, `blocked`, `nameUsed`, `noTx`, `noRx`), 413 (`tooLong`), 507 (`noSpace`, `noStorage`), 500 (`noMem`, `sendFailed`).

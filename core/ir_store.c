@@ -122,6 +122,19 @@ static ir_preset_t *insert(int id, const char *name) // keeps the ids ascending
     return &s_p[i];
 }
 
+static void record(ir_preset_t *p, const ir_code_t *c, uint32_t size)
+{
+    ir_proto_t d; // a raw code of a known protocol is also found by its content
+    p->n = c->n;
+    p->modulation = c->modulation;
+    p->times = c->times ? c->times : 1;
+    p->size = size;
+    p->proto = c->proto ? c->proto->id : 0;
+    p->address = c->proto ? c->proto->address : 0;
+    p->command = c->proto ? c->proto->command : 0;
+    p->hash = c->proto ? ir_proto_hash(c->proto) : ir_proto_decode(c->timings, c->n, &d) ? ir_proto_hash(&d) : ir_frame_hash(c->timings, c->n);
+}
+
 static const char *read_preset(int id, ir_req_t *q, uint32_t *size)
 {
     char path[PATH_MAX_];
@@ -132,7 +145,7 @@ static const char *read_preset(int id, ir_req_t *q, uint32_t *size)
     if (!b) return "noStorage";
     const char *e = ir_json_req(b, len, q);
     if (!e) e = ir_code_check(&q->code);
-    if (!e && !ir_name_clean(q->name)) e = "badName";
+    if (!ir_name_clean(q->name) && (!e || !strcmp(e, "noProtocols"))) e = "badName";
     free(b);
     *size = len;
     return e;
@@ -188,15 +201,12 @@ void ir_store_open(const char *root, int max, uint32_t max_bytes, size_t (*fs_fr
         uint32_t size = 0;
         const char *err = read_preset(id, &q, &size);
         ir_preset_t *p = NULL;
+        const bool off = err && !strcmp(err, "noProtocols");
+        if (off) err = NULL;
         if (!err && ir_store_name(q.name)) err = "nameUsed";
         if (!err && !(p = insert(id, q.name))) err = "noMem";
-        if (p)
-        {
-            p->n = q.code.n;
-            p->modulation = q.code.modulation;
-            p->times = q.code.times;
-            p->size = size;
-        }
+        if (p && off) { p->times = 1; p->size = size; p->proto = IR_PROTO_OFF; }
+        else if (p) record(p, &q.code, size);
         else ESP_LOGW(TAG, "%s skipped: %s", e->d_name, err);
         ir_req_free(&q);
     }
@@ -257,10 +267,10 @@ const char *ir_store_load(int id, ir_code_t *c)
     if (e)
     {
         ir_req_free(&q);
-        return !strcmp(e, "noMem") ? e : "noStorage";
+        return !strcmp(e, "noMem") || !strcmp(e, "noProtocols") ? e : "noStorage";
     }
     ir_code_free(c);
-    *c = q.code; // moves the timings
+    *c = q.code; // moves the memory
     return NULL;
 }
 
@@ -281,7 +291,7 @@ const char *ir_store_put(int *id, const char *name, const ir_code_t *c)
     ir_out_fmt(&o, "{\"id\":%d,\"name\":", nid);
     ir_out_str(&o, name);
     ir_out_raw(&o, ",");
-    ir_out_code(&o, c, true);
+    ir_out_code(&o, c, false);
     ir_out_raw(&o, "}");
     if (o.fail) e = "noMem";
     if (!e && p)
@@ -310,10 +320,7 @@ const char *ir_store_put(int *id, const char *name, const ir_code_t *c)
     if (!e)
     {
         if (nm) { free(p->name); p->name = nm; nm = NULL; }
-        p->n = c->n;
-        p->modulation = c->modulation;
-        p->times = c->times ? c->times : 1;
-        p->size = o.n;
+        record(p, c, o.n);
         *id = nid;
     }
     free(nm);

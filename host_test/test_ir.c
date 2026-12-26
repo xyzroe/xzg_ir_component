@@ -122,6 +122,9 @@ static size_t s_fsfree = 1 << 20;
 static size_t fsfree(void) { return s_fsfree; }
 static bool s_blocked;
 static bool blocked(void) { return s_blocked; }
+static char *s_cb; // last JSON of the received callback
+static int s_ncb;
+static void on_received(const char *js, size_t n) { OK(strlen(js) == n); setp(&s_cb, js, n); s_ncb++; }
 static ir_settings_t s_saved;
 static int s_nsaved, s_nstatus;
 static void saved(const ir_settings_t *s) { s_saved = *s; s_nsaved++; }
@@ -132,7 +135,7 @@ static bool s_cont = true; // listen continuously
 static void boot(bool tx, bool rx)
 {
     const xzg_ir_config_t c = {.tx_pin = tx ? 2 : -1, .rx_pin = rx ? 38 : -1, .root = s_root_, .fs_free = fsfree, .blocked = blocked,
-                               .settings = IR_SETTINGS_DEFAULT, .settings_changed = saved, .notify = notify};
+                               .settings = IR_SETTINGS_DEFAULT, .settings_changed = saved, .notify = notify, .received = on_received};
     xzg_ir_config_t c2 = c;
     c2.settings.rx_pub = s_cont;
     ir_disc_reset();
@@ -170,7 +173,7 @@ static const char *err(const char *cmd, const char *reason)
 }
 static const char *status(void)
 {
-    static char b[1024];
+    static char b[4096];
     ir_out_t o = {0};
     ir_core_status(&o);
     snprintf(b, sizeof(b), "%s", o.p);
@@ -183,18 +186,37 @@ static char *code_json(const int32_t *t, int n, int mod, const char *more)
     ir_out_t o = {0};
     const ir_code_t c = {(int32_t *)t, n, mod, 1};
     ir_out_raw(&o, "{");
-    ir_out_code(&o, &c, false);
+    ir_out_code(&o, &c, true);
     ir_out_raw(&o, more);
     ir_out_raw(&o, "}");
     return o.p;
 }
-#define NEC (VEC[0].t)
+#define NEC (VEC[0].t) // address 4, command 8
+#define ON CONFIG_XZG_IR_PROTOCOLS
+#define NEC_FIELDS ",\"protocol\":\"NEC\",\"address\":4,\"command\":8"
+// no known protocol
+static const int32_t ODD[] = {3100, -900, 350, -1900, 350, -700, 1300, -350, 350, -1900, 1300, -700, 350, -350, 1300, -1900, 350, -350, 350, -700, 1300, -350, 350};
+#define ODD_N 23
 static void frame_at(const int32_t *t, int n, int64_t us) { ir_core_frame(t, n, us, false); }
-static void learn_nec(void)
+static void learn(const int32_t *t, int n)
 {
     mq("cmd/learn", "PRESS");
-    frame_at(NEC, 67, ir_now_us());
+    frame_at(t, n, ir_now_us());
     run(700);
+}
+static void learn_nec(void) { learn(NEC, 67); }
+
+static void golden(const char *name, const char *got)
+{
+    char p[128];
+    snprintf(p, sizeof(p), "golden/%s", name);
+    if (getenv("UPDATE")) { FILE *f = fopen(p, "w"); fprintf(f, "%s\n", got ? got : ""); fclose(f); return; }
+    FILE *f = fopen(p, "r");
+    static char b[16384];
+    const size_t n = f ? fread(b, 1, sizeof(b) - 1, f) : 0;
+    if (f) fclose(f);
+    b[n ? n - 1 : 0] = 0;
+    EQ(got, b);
 }
 
 // ---- tests ----
@@ -404,7 +426,7 @@ static void t_receive(void)
     s_nreceived = 0;
     for (int i = 0; i < 8; i++) { s_ms += 20; frame_at(NEC, 67, ir_now_us()); }
     OK(s_nreceived == 5 && st("\"received\":8") && st("\"last\":67")); // 5 per second
-    char *w = code_json(NEC, 67, 38000, "");
+    char *w = code_json(NEC, 67, 38000, ON ? NEC_FIELDS : "");
     EQ(s_received, w);
     free(w);
     s_ms += 1500;
@@ -588,10 +610,12 @@ static void t_save_button(void)
     // rename without a new code; the carrier stays when learned again
     mq("cmd/name", "TV on");
     EQ(mq("cmd/save", "true"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV on\"}");
-    mq("cmd/save", "{\"id\":1,\"modulation\":36000}");
-    learn_nec();
+    learn(ODD, ODD_N);
     mq("cmd/save", "PRESS");
-    OK(ir_store_id(1)->modulation == 36000 && ir_store_id(1)->n == 67 && ir_store_count() == 1);
+    mq("cmd/save", "{\"id\":1,\"modulation\":36000}");
+    learn(ODD, ODD_N);
+    mq("cmd/save", "PRESS");
+    OK(ir_store_id(1)->modulation == 36000 && ir_store_id(1)->n == ODD_N && ir_store_count() == 1);
     // new preset without a name
     mq("cmd/select", "New preset");
     EQ(mq("cmd/save", "PRESS"), err("save", "noLast"));
@@ -605,6 +629,233 @@ static void t_save_button(void)
     mq("cmd/name", "Third");
     EQ(mq("cmd/save", "PRESS"), "{\"event\":\"saved\",\"id\":3,\"name\":\"Third\"}");
 }
+
+static void jitter(int32_t *out, const int32_t *t, int n, int pct)
+{
+    for (int i = 0; i < n; i++) out[i] = t[i] + t[i] / 100 * (rand() % (2 * pct + 1) - pct);
+}
+static bool matched(const char *want) // the last received code; "" = no preset
+{
+    const char *p = strstr(s_received, ",\"preset\":");
+    EQ(s_received, s_cb);
+    if (strcmp(p ? p : "", want)) printf("matched: %s\n", p ? p : "no");
+    return !strcmp(p ? p : "", want);
+}
+static void press(const int32_t *t, int n) { run(1000); frame_at(t, n, ir_now_us()); }
+
+// raw presets, both builds: tolerance, no wrong preset, more presets of the same length than file reads
+static void t_match(void)
+{
+    int32_t t[10][ODD_N], j[ODD_N], three[3 * ODD_N + 2];
+    fresh();
+    ir_mqtt_on_connect();
+    for (int k = 0; k < 10; k++)
+    {
+        char more[40];
+        memcpy(t[k], ODD, sizeof(ODD));
+        t[k][3 + 2 * k] = t[k][3 + 2 * k] == -1900 ? -700 : -1900; // one space differs
+        snprintf(more, sizeof(more), ",\"name\":\"k%d\"", k);
+        char *js = code_json(t[k], ODD_N, 38000, more);
+        mq("cmd/save", js);
+        free(js);
+    }
+    OK(ir_store_count() == 10);
+    for (int i = 0; i < 200; i++)
+    {
+        char want[40];
+        const int k = i % 10;
+        jitter(j, t[k], ODD_N, 9);
+        press(j, ODD_N);
+        snprintf(want, sizeof(want), ",\"preset\":%d,\"name\":\"k%d\"}", k + 1, k);
+        OK(matched(want));
+    }
+    press(ODD, ODD_N); // like all of them, but none
+    OK(matched(""));
+    press(ODD, ODD_N - 2);
+    OK(matched(""));
+    // a held key was learned: three frames; the fields are also in the "last" answer, the new name too
+    for (int i = 0; i < 3; i++) { memcpy(three + i * (ODD_N + 1), ODD, sizeof(ODD)); if (i) three[i * (ODD_N + 1) - 1] = -40000; }
+    char *js = code_json(three, 3 * ODD_N + 2, 38000, ",\"name\":\"held\"");
+    mq("cmd/save", js);
+    free(js);
+    press(ODD, ODD_N);
+    OK(matched(",\"preset\":11,\"name\":\"held\"}"));
+    mq("cmd/rename", "{\"id\":11,\"name\":\"Held \\\"x\\\"\"}");
+    OK(strstr(mq("cmd/get", "{\"last\":true}"), ",\"preset\":11,\"name\":\"Held \\\"x\\\"\"}") != NULL);
+    mq("cmd/delete", "11");
+    OK(!strstr(mq("cmd/get", "{\"last\":true}"), "preset\":"));
+    // the callback gets every code: above the rate limit and without a broker
+    s_ncb = s_nreceived = 0;
+    run(1000);
+    for (int i = 0; i < 8; i++) { s_ms += 20; frame_at(t[0], ODD_N, ir_now_us()); }
+    OK(s_nreceived == 5 && s_ncb == 8);
+    s_online = false;
+    press(t[0], ODD_N);
+    OK(s_nreceived == 5 && s_ncb == 9 && strstr(s_cb, "\"name\":\"k0\"}"));
+    s_online = true;
+    // listening only while learning: no match
+    mq("cmd/settings", "{\"irRxPub\":false}");
+    learn(t[0], ODD_N);
+    OK(s_ncb == 10 && matched(""));
+}
+
+#if ON
+static void t_protocols(void)
+{
+    static const struct { const char *js, *want; } T[] = {
+        {"{\"protocol\":\"NEC\",\"address\":4,\"command\":8}", "ok"}, {"{\"command\":8,\"times\":2,\"address\":4,\"modulation\":36000,\"protocol\":\"NEC\"}", "ok"},
+        {"{\"protocol\":\"nope\",\"address\":4,\"command\":8}", "badCode"}, {"{\"protocol\":5,\"address\":4,\"command\":8}", "badCode"},
+        {"{\"protocol\":\"NEC\",\"address\":4}", "badCode"}, {"{\"protocol\":\"NEC\"}", "badCode"}, {"{\"protocol\":\"NEC\",\"data\":\"00\"}", "badCode"},
+        {"{\"protocol\":\"NEC\",\"address\":4,\"command\":99999}", "badCode"}, {"{\"protocol\":\"NEC\",\"address\":4,\"command\":4294967304}", "badCode"},
+        {"{\"protocol\":\"NEC\",\"address\":-4,\"command\":8}", "badCode"}, {"{\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"times\":11}", "badValue"},
+        {"{\"protocol\":\"DaikinAc\",\"address\":4,\"command\":8}", "badCode"}, {"{\"protocol\":\"DaikinAc\",\"data\":\"123\"}", "badCode"},
+        {"{\"protocol\":\"DaikinAc\",\"data\":\"1x\"}", "badCode"}, {"{\"protocol\":\"DaikinAc\",\"data\":\"\"}", "badCode"}, {"{\"protocol\":\"DaikinAc\",\"data\":5}", "badCode"},
+    };
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++)
+        if (strcmp(chk(T[i].js), T[i].want)) { s_fail++; printf("FAIL %s: %s, want %s\n", T[i].js, chk(T[i].js), T[i].want); }
+        else s_ok++;
+    char hx[200] = "{\"protocol\":\"DaikinAc\",\"data\":\"";
+    char *end = hx + strlen(hx);
+    memset(end, '0', 130);
+    strcpy(end + 130, "\"}"); // 65 bytes
+    EQ(chk(hx), "badCode");
+    ir_req_t q;
+    const char *seed = "{\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"data\":\"00ffAA\",\"raw\":true,\"times\":2}";
+    for (int i = 0; i < 100000; i++)
+    {
+        char *p = strdup(seed);
+        const int l = strlen(p);
+        for (int k = rand() % 3; k >= 0; k--) p[rand() % l] = "{}[]\",:\\u0-1e.\x01\xff"[rand() % 17];
+        ir_json_req(p, l, &q);
+        ir_req_free(&q);
+        free(p);
+    }
+    // fields -> timings
+    fresh();
+    ir_mqtt_on_connect();
+    EQ(mq("send", T[0].js), "{\"event\":\"sending\"}");
+    OK(s_air.n >= 67 && s_air.modulation == 38000 && s_air.times == 1 && ir_frames_equal(s_air.timings, 67, NEC, 67));
+    const int n = s_air.n;
+    ir_core_tx_done();
+    EQ(mq("send", T[2].js), err("send", "badCode"));
+    if (ir_proto_find("Sony", 4))
+    {
+        mq("send", "{\"protocol\":\"Sony\",\"address\":1,\"command\":21}");
+        OK(s_air.times == 3 && s_air.modulation == 40000);
+        ir_core_tx_done();
+        mq("send", "{\"protocol\":\"Sony\",\"address\":1,\"command\":21,\"times\":1}");
+        OK(s_air.times == 1);
+        ir_core_tx_done();
+    }
+    // a received code as it is (HOMEd sends it back): its timings; for a preset it has to be one of the two
+    press(NEC, 67);
+    char *rx = strdup(s_received);
+    golden("received.json", rx);
+    EQ(mq("send", rx), "{\"event\":\"sending\"}");
+    OK(s_air.n == 67 && !memcmp(s_air.timings, NEC, 67 * 4));
+    ir_core_tx_done();
+    run(100);
+    EQ(mq("cmd/save", rx), err("save", "badCode"));
+    free(rx);
+    // presets: protocol form by default, raw on request
+    char w[200], p[128];
+#define STORED "\"modulation\":38000" NEC_FIELDS ",\"times\":"
+    EQ(mq("cmd/save", "{\"name\":\"TV\",\"last\":true}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV\"}");
+    EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "1}");
+    OK(strstr(mq("cmd/get", "{\"last\":true}"), NEC_FIELDS ",\"preset\":1,\"name\":\"TV\"}") != NULL); // known at once
+    press(NEC, 67);
+    OK(matched(",\"preset\":1,\"name\":\"TV\"}"));
+    mq("cmd/save", "{\"id\":1,\"last\":true,\"raw\":true}");
+    OK(ir_store_id(1)->proto == 0 && ir_store_id(1)->n == 67 && !strstr(mq("cmd/get", "1"), "protocol"));
+    press(NEC, 67);
+    OK(matched(",\"preset\":1,\"name\":\"TV\"}")); // a raw preset of a known protocol too
+    mq("cmd/save", "{\"id\":1,\"modulation\":36000}");
+    mq("cmd/save", "{\"id\":1,\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"times\":2,\"modulation\":36000}");
+    EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "2}"); // carrier of the protocol
+    learn_nec();
+    OK(strstr(s_received, NEC_FIELDS) != NULL);
+    mq("cmd/select", "TV");
+    mq("cmd/save", "PRESS"); // learned again: repeats stay
+    EQ(mq("cmd/get", "1"), "{\"event\":\"preset\",\"id\":1,\"name\":\"TV\"," STORED "2}");
+    learn(ODD, ODD_N);
+    mq("cmd/save", "PRESS"); // another type: nothing of the old one stays
+    OK(ir_store_id(1)->proto == 0 && ir_store_id(1)->n == ODD_N && ir_store_id(1)->times == 1 && ir_store_id(1)->modulation == 38000);
+    learn_nec();
+    mq("cmd/save", "PRESS");
+    mq("cmd/save", "{\"name\":\"AC\",\"protocol\":\"NEC\",\"address\":4,\"command\":9}");
+    boot(true, true); // from the files
+    ir_mqtt_on_connect();
+    run(1000);
+    snprintf(w, sizeof(w), "[{\"id\":1,\"name\":\"TV\",\"n\":%d," STORED "1},{\"id\":2,\"name\":\"AC\",\"n\":%d,", n, n);
+    OK(!strncmp(ret("XZG/ir/presets"), w, strlen(w)));
+    mq("cmd/run", "{\"name\":\"TV\"}");
+    OK(s_air.n == n && ir_frames_equal(s_air.timings, 67, NEC, 67));
+    ir_core_tx_done();
+    for (int i = 0; i < 50; i++)
+    {
+        int32_t j[67];
+        jitter(j, NEC, 67, 9);
+        press(j, 67);
+        OK(matched(",\"preset\":1,\"name\":\"TV\"}"));
+    }
+    // held key: repeat frames with the fields of the code, not the last code, not the whole rate
+    const int32_t rep[] = {9000, -2250, 562};
+    run(1000);
+    s_ncb = s_nreceived = 0;
+    press(NEC, 67);
+    for (int i = 0; i < 6; i++) { s_ms += 108; frame_at(rep, 3, ir_now_us()); }
+    OK(s_ncb == 7 && s_nreceived == 3 && st("\"last\":67"));
+    EQ(s_cb, "{\"timings\":[9000,-2250,562],\"modulation\":38000" NEC_FIELDS ",\"repeat\":true,\"preset\":1,\"name\":\"TV\"}");
+    s_ms += 300;
+    frame_at(rep, 3, ir_now_us()); // of which key?
+    frame_at(ODD, ODD_N, ir_now_us());
+    frame_at(rep, 3, ir_now_us());
+    OK(s_ncb == 8 && matched(""));
+    // unknown protocol, of a newer version: skipped, its id stays used
+    EQ(mq("cmd/save", "{\"id\":2,\"protocol\":\"DaikinAc\",\"data\":\"zz\"}"), err("save", "badCode"));
+    snprintf(p, sizeof(p), "%s/2.json", s_root_);
+    FILE *f = fopen(p, "w"); fputs("{\"id\":2,\"name\":\"AC\",\"protocol\":\"Future\",\"address\":1,\"command\":1}", f); fclose(f);
+    boot(true, true);
+    OK(ir_store_count() == 1 && ir_store_next_id() == 3);
+    // public API: protocol only
+    ir_proto_t pr = {.id = ir_proto_find("NEC", 3), .address = 4, .command = 8};
+    ir_code_t c = {0};
+    OK(ir_code_copy(&c, &(ir_code_t){.proto = &pr}) && !c.timings && !ir_code_encode(&c) && c.n == n && c.times == 1 && !ir_code_check(&c));
+    OK(!ir_core_send(&c) && !c.timings && !c.proto);
+    ir_core_tx_done();
+    pr.id = 0;
+    OK(ir_code_copy(&c, &(ir_code_t){.proto = &pr}) && !strcmp(ir_code_encode(&c), "badCode"));
+    ir_code_free(&c);
+}
+#else
+static void t_protocols(void) // built without: raw works, protocol codes are refused, protocol presets are listed
+{
+    char p[128];
+    fresh();
+    EQ(chk("{\"protocol\":\"NEC\",\"address\":4,\"command\":8}"), "noProtocols");
+    EQ(chk("{\"protocol\":[1]}"), "noProtocols");
+    EQ(chk("{\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"timings\":[9]}"), "ok");
+    int id = 0;
+    OK(!ir_store_put(&id, "TV", &(ir_code_t){(int32_t *)NEC, 67, 38000, 1}));
+    snprintf(p, sizeof(p), "%s/1.json", s_root_);
+    FILE *f = fopen(p, "w"); fputs("{\"id\":1,\"name\":\"TV\",\"modulation\":38000,\"protocol\":\"NEC\",\"address\":4,\"command\":8,\"times\":2}", f); fclose(f);
+    boot(true, true);
+    ir_mqtt_on_connect();
+    run(1000);
+    EQ(ret("XZG/ir/presets"), "[{\"id\":1,\"name\":\"TV\",\"n\":0,\"modulation\":0,\"times\":1}]");
+    EQ(mq("send", "{\"protocol\":\"NEC\",\"address\":4,\"command\":8}"), err("send", "noProtocols"));
+    EQ(mq("cmd/run", "1"), err("run", "noProtocols"));
+    EQ(mq("cmd/get", "1"), err("get", "noProtocols"));
+    EQ(mq("cmd/rename", "{\"id\":1,\"name\":\"x\"}"), err("rename", "noProtocols"));
+    press(NEC, 67);
+    golden("received_raw.json", s_received);
+    EQ(mq("cmd/save", "{\"id\":1,\"last\":true}"), "{\"event\":\"saved\",\"id\":1,\"name\":\"TV\"}");
+    OK(ir_store_id(1)->modulation == 38000 && ir_store_id(1)->n == 67);
+    press(NEC, 67);
+    OK(matched(",\"preset\":1,\"name\":\"TV\"}"));
+    EQ(mq("cmd/delete", "1"), "{\"event\":\"deleted\",\"id\":1}");
+}
+#endif
 
 static void t_store(void)
 {
@@ -686,18 +937,6 @@ static void t_store(void)
     EQ(mq("send", "{\"timings\":[1]}"), "{\"event\":\"sending\"}");
 }
 
-static void golden(const char *name, const char *got)
-{
-    char p[128];
-    snprintf(p, sizeof(p), "golden/%s", name);
-    if (getenv("UPDATE")) { FILE *f = fopen(p, "w"); fprintf(f, "%s\n", got ? got : ""); fclose(f); return; }
-    FILE *f = fopen(p, "r");
-    static char b[16384];
-    const size_t n = f ? fread(b, 1, sizeof(b) - 1, f) : 0;
-    if (f) fclose(f);
-    b[n ? n - 1 : 0] = 0;
-    EQ(got, b);
-}
 #define HA "homeassistant/"
 static void t_discovery(void)
 {
@@ -723,7 +962,15 @@ static void t_discovery(void)
         golden(g, ret(t));
     }
     golden("homed.json", ret("homed/custom/ir_xzg-1a2b"));
-    golden("status.json", ret("XZG/ir/status"));
+    char *sj = strdup(ret("XZG/ir/status")), *lst = strstr(sj, "\"protocols\":[") + 13; // the list is compared with the codec
+    ir_out_t names = {0};
+    for (int i = 1; ir_proto_name(i); i++) { if (i > 1) ir_out_raw(&names, ","); ir_out_str(&names, ir_proto_name(i)); }
+    ir_out_raw(&names, "]}");
+    EQ(lst, names.p);
+    strcpy(lst, "]}");
+    golden("status.json", sj);
+    ir_out_free(&names);
+    free(sj);
     golden("presets.json", ret("XZG/ir/presets"));
     OK(live(HA) == 10 && ir_store_disc() == 3);
     // delete while the broker is away, restart, connect: no dead entity
@@ -903,7 +1150,7 @@ int main(void)
     snprintf(s_root_, sizeof(s_root_), "%s/ir", s_dir);
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
-    t_listen(); t_learn(); t_save_button(); t_store(); t_discovery(); t_http();
+    t_listen(); t_learn(); t_save_button(); t_match(); t_protocols(); t_store(); t_discovery(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

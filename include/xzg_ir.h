@@ -1,5 +1,5 @@
 #pragma once
-// xzg_ir_component: raw-timing IR transmitter / receiver with named presets.
+// xzg_ir_component: IR transmitter / receiver with named presets, raw timings and (CONFIG_XZG_IR_PROTOCOLS) protocols.
 // The component owns no MQTT client, web server, settings or pins: the host application passes them in.
 // Topics, JSON formats, commands: docs/IR_INTERFACES.md
 #include <stdbool.h>
@@ -24,11 +24,21 @@ extern "C" {
 #define IR_LEARN_MS 30000
 #define IR_JSON_MAX 8192         // longest request (MQTT message or HTTP body)
 
+#define IR_DATA_MAX 64           // bytes of a byte protocol (AC)
+typedef struct {
+    uint8_t id;                  // protocol index, 1..; 0 = raw (not used in ir_code_t)
+    uint8_t len;                 // byte protocols: bytes in data; 0 = address/command protocol
+    bool repeat;                 // decoded repeat frame (NEC); never encoded
+    uint32_t address, command;
+    uint8_t data[IR_DATA_MAX];
+} ir_proto_t;
+
 typedef struct {
     int32_t *timings;    // us, positive = on, negative = off, alternating, starts positive
     uint16_t n;
     uint32_t modulation; // Hz, 0 = no carrier
-    uint8_t times;       // complete sends, 1..IR_TIMES_MAX (0 = 1)
+    uint8_t times;       // complete sends, 1..IR_TIMES_MAX (0 = 1, or the default of the protocol)
+    ir_proto_t *proto;   // NULL = raw; else a protocol code: timings, n and modulation are made from it
 } ir_code_t;
 
 // JSON names (web form, cmd/settings, GET /api/ir/settings): irDuty irIdle irJoin irMute irRxHz irRxPub
@@ -55,6 +65,7 @@ typedef struct {
     ir_settings_t settings;           // start values; out of range values fall back to the default
     void (*settings_changed)(const ir_settings_t *s);       // changed by cmd/settings: store them. Not called for xzg_ir_set_settings()
     void (*notify)(const char *event, const char *json);    // browser stream (SSE): "ir_status" and "ir_event", same JSON as the MQTT topics
+    void (*received)(const char *json, size_t n);           // every received code, JSON of T/ir/received, also without MQTT; must not block
 } xzg_ir_config_t;
 
 // Call once, before the MQTT client starts, also when no pin is set: presets can be edited without IR parts. Without pins
