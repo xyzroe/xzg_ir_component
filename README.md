@@ -25,7 +25,7 @@ client, web server, settings or pins. The application passes a config struct and
 
 > [!NOTE]
 > **Hardware status:** sending and receiving are verified on a classic ESP32 (LED to own receiver, Home Assistant and HOMEd over MQTT).
-> Not yet verified: ESP32-S3 on hardware, a real remote or IR appliance, range and carrier frequency.
+> Not yet verified: ESP32-S3 on hardware, a real remote or IR appliance (also for the protocols), range and carrier frequency.
 
 ## ⭐ Features
 
@@ -89,7 +89,12 @@ York, BluestarHeavy, Eurom, Ira211, Aeha
 - Verification: 136 are compared with reference signals of
   [infrared-protocols](https://github.com/home-assistant-libs/infrared-protocols) or
   [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) in the host tests; the 16 marked with \* are only checked by
-  encoding and decoding again. None of this is a test with the real remote or device.
+  encoding and decoding again.
+- On an ESP32 each protocol was also sent with the own LED and received again: 148 of 152 were recognised: 116 while
+  listening with the default settings, the rest while learning or with a longer `irIdle`. Not recognised: CanalSat (pulses too short for
+  the receiver module) and HitachiAc424, SanyoAc88, PdPioneer28 (longer than the 384 timings an ESP32 can receive). None of this is a test with the real remote or device.
+- Codes of several parts (air conditioners): a pause longer than `irIdle` ends a frame, so with the default of 10 ms the parts arrive one
+  by one, and a part can look like another protocol. For such remotes set `irIdle` to 32, or learn the code: learning joins the parts.
 - Some protocols look the same on the air. The more common name is reported then (Pioneer as NEC, PdPioneer as Tcl112); the signal sent
   for it is the same except for the carrier and the pause.
 
@@ -347,7 +352,7 @@ ESP-IDF are not included.
 | ESP32-S3 | y | 28622 | 5578 | 713 | 811 |
 | ESP32-S3 | n | 23221 | 353 | 713 | 811 |
 
-The protocols cost 10.6 KB of flash and no static RAM (debug optimisation; about the same with `-Os`).
+The protocols cost 10.6 KB of flash and no static RAM (debug optimisation; 10.1 KB with `-Os`).
 
 Heap, calculated from the code: the task stack (5 KB) and, with a receiver, the frame buffers (3.8 KB on the ESP32, 8 KB on the
 ESP32-S3). Requests, codes and discovery messages are allocated while they are processed. Heap use has not been measured on a board yet.
