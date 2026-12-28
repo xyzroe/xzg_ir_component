@@ -7,7 +7,7 @@ repository: "https://github.com/xyzroe/xzg_ir_component.git"
 documentation: "https://github.com/xyzroe/xzg_ir_component/blob/main/README.md"
 issues: "https://github.com/xyzroe/xzg_ir_component/issues"
 license: "GPL-3.0-only"
-tags: ["infrared", "rmt", "mqtt", "homeassistant", "homed", "esp32", "ir", "climate"]
+tags: ["infrared", "rmt", "mqtt", "homeassistant", "homed", "esp32", "ir-remote", "climate"]
 targets: ["esp32", "esp32s3"]
 dependencies:
   idf: ">=6.1.0"
