@@ -122,7 +122,7 @@ Use the component as a git dependency in the `idf_component.yml` of your main co
 dependencies:
   xyzroe/xzg_ir_component:
     git: https://github.com/xyzroe/xzg_ir_component.git
-    version: v0.3.0 # tag, branch or commit
+    version: v0.3.1 # tag, branch or commit
 ```
 
 It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
@@ -179,8 +179,8 @@ cd examples/basic && idf.py set-target esp32s3 && idf.py build
       IR LED (transistor)            IR receiver module
 ```
 
-Commands from MQTT, HTTP and C go through one command layer in one worker task; other tasks only post to its queue. With a pin set the
-task is permanent, without pins it exists only while there is work. Topics, commands, events and errors:
+Commands from MQTT, HTTP and C go through one command layer in one worker task; other tasks only post to its queue. The task
+exists only while there is work, a code is sent or the receiver listens. Topics, commands, events and errors:
 [docs/IR_INTERFACES.md](docs/IR_INTERFACES.md).
 
 Discovery needs Home Assistant 2026.8 or newer for the infrared transmitter and receiver (everything else works with older versions)

@@ -43,6 +43,7 @@ typedef struct {                // the whole device, from its file; the texts be
 } ir_dev_full_t;
 
 void ir_dev_open(const char *root);              // reads the list and the states; NULL = no storage. Also frees the old list
+bool ir_dev_unsaved(void); // ir_dev_tick() still has to write states
 void ir_dev_tick(void);                          // delayed write of the states
 int ir_dev_count(void);
 ir_dev_t *ir_dev_at(int i);                      // ascending ids, NULL = end

@@ -1,5 +1,5 @@
-// Worker task and public API. With a pin set the task is permanent; without pins it is created for a request and ends when
-// there is nothing left to do.
+// Worker task and public API. The task is created for a request and ends when there is nothing left to do. It stays while the
+// receiver is wanted (irRxPub, learning) or a code is being sent.
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -10,11 +10,12 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "ir_dev.h"
 #include "ir_rmt.h"
 
 static const char *TAG = "ir";
 #define QLEN 12
-#define LINGER_MS 3000      // task without pins: ends after this without work
+#define LINGER_MS 3000      // the task ends after this without work
 #define LINGER_MAX_MS 30000 // ... also when something could not be published
 
 typedef enum { M_WAKE, M_CMD, M_SEND, M_CONNECT, M_BIRTH } kind_t;
@@ -32,7 +33,6 @@ typedef struct {
 static QueueHandle_t s_q;
 static SemaphoreHandle_t s_mx; // task start / end
 static TaskHandle_t s_task;
-static bool s_pins;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 uint32_t ir_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -102,7 +102,7 @@ static void worker(void *arg)
         ir_core_tick();
         ir_rmt_poll(); // learning timed out or finished, mute over: stop or start the receiver
         const uint32_t idle = ir_now_ms() - idle_since;
-        if (s_pins || idle < LINGER_MS || (ir_pub_busy() && idle < LINGER_MAX_MS)) continue;
+        if (ir_core_wanted() || ir_core_sending() || ir_dev_unsaved() || !ir_rmt_off() || idle < LINGER_MS || (ir_pub_busy() && idle < LINGER_MAX_MS)) continue;
         xSemaphoreTake(s_mx, portMAX_DELAY);
         const bool end = !uxQueueMessagesWaiting(s_q);
         if (end) s_task = NULL;
@@ -177,11 +177,10 @@ esp_err_t xzg_ir_start(const xzg_ir_config_t *cfg)
     }
     if (pins && !e) e = ir_rmt_start(&c, &tx, &rx);
     ir_core_init(&c, tx, rx);
-    s_pins = tx || rx;
     s_q = q;
-    if (s_pins)
+    if (ir_core_wanted())
     {
-        const msg_t m = {.kind = M_WAKE}; // creates the task, which starts the receiver if it has to listen continuously
+        const msg_t m = {.kind = M_WAKE}; // creates the task, which starts the receiver
         if (!post(&m, 0)) return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "transmitter %s, receiver %s, %d presets", tx ? "on" : "off", rx ? "on" : "off", ir_store_count());
@@ -204,7 +203,13 @@ esp_err_t xzg_ir_send(const ir_code_t *code)
 }
 
 void xzg_ir_get_settings(ir_settings_t *out) { ir_core_settings(out); }
-esp_err_t xzg_ir_set_settings(const ir_settings_t *s) { return s && ir_core_set_settings(s) ? ESP_OK : ESP_ERR_INVALID_ARG; }
+esp_err_t xzg_ir_set_settings(const ir_settings_t *s)
+{
+    if (!s || !ir_core_set_settings(s)) return ESP_ERR_INVALID_ARG;
+    const msg_t m = {.kind = M_WAKE}; // listening may start or stop, and the status changes
+    if (!post(&m, pdMS_TO_TICKS(1000)) && s_q) ESP_LOGW(TAG, "settings: no memory for the task, they apply with the next request");
+    return ESP_OK;
+}
 
 esp_err_t xzg_ir_command(const char *name, const char *json, int len, ir_reply_t *reply)
 {

@@ -167,22 +167,34 @@ static esp_err_t rx_start(const xzg_ir_config_t *cfg)
 #else
     s_cap = c.mem_block_symbols;
 #endif
-    bool ok = (s_t = malloc(s_cap * 2 * sizeof(*s_t))) != NULL;
-    for (int i = 0; i < RX_BUFS; i++) ok &= (s_buf[i].sym = heap_caps_malloc(s_cap * sizeof(rmt_symbol_word_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) != NULL;
     const rmt_rx_event_callbacks_t cb = {.on_recv_done = on_received};
-    if (!ok) e = ESP_ERR_NO_MEM;
-    if (!e) e = rmt_rx_register_event_callbacks(s_rxc, &cb, NULL);
+    e = rmt_rx_register_event_callbacks(s_rxc, &cb, NULL);
     if (e)
     {
         rmt_del_channel(s_rxc);
         s_rxc = NULL;
-        for (int i = 0; i < RX_BUFS; i++) { free(s_buf[i].sym); s_buf[i].sym = NULL; }
-        free(s_t);
-        s_t = NULL;
     }
     else ESP_LOGI(TAG, "receive: GPIO%d%s, %u symbols", cfg->rx_pin, cfg->rx_inverted ? " active high" : "", (unsigned)c.mem_block_symbols);
     return e;
 }
+
+static void rx_free(void) // the receiver is stopped
+{
+    for (int i = 0; i < RX_BUFS; i++) { free(s_buf[i].sym); s_buf[i].sym = NULL; }
+    free(s_t);
+    s_t = NULL;
+}
+
+static bool rx_alloc(void) // only while reception is wanted, kept over the pauses for sending
+{
+    if (s_t) return true;
+    bool ok = (s_t = malloc(s_cap * 2 * sizeof(*s_t))) != NULL;
+    for (int i = 0; i < RX_BUFS; i++) ok &= (s_buf[i].sym = heap_caps_malloc(s_cap * sizeof(rmt_symbol_word_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) != NULL;
+    if (!ok) rx_free();
+    return ok;
+}
+
+bool ir_rmt_off(void) { return !s_on && !s_t; }
 
 // Runs the receiver only while it is needed. Off: channel disabled, no interrupts, frames not read yet are dropped.
 static void listen(bool on)
@@ -190,6 +202,7 @@ static void listen(bool on)
     if (!s_rxc || on == s_on) return;
     if (on)
     {
+        if (!rx_alloc()) { ir_core_rx_no_mem(); return; }
         esp_err_t e = rmt_enable(s_rxc);
         if (e) // the interrupt was just finishing a frame during the last rmt_disable()
         {
@@ -245,5 +258,6 @@ void ir_rmt_poll(void)
         ir_core_frame(s_t, n, start, cut);
     }
     listen(ir_core_listen());
+    if (!s_on && s_t && !ir_core_wanted()) rx_free();
     if (s_on && s_armed < 0) arm(s_read); // first time, or every buffer was full
 }

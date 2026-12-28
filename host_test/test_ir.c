@@ -510,6 +510,11 @@ static void t_listen(void)
     run(1500);
     OK(!ir_core_listen());
     EQ(s_event, err("learn", "timeout"));
+    mq("cmd/learn", "PRESS"); // no memory for the receive buffers
+    ir_core_rx_no_mem();
+    EQ(s_event, err("learn", "noMem"));
+    OK(!ir_core_busy() && !ir_core_wanted());
+    ir_core_rx_no_mem(); // nothing to end
     mq("cmd/learn", "PRESS");
     mq("cmd/learn", "false");
     OK(!ir_core_listen());
