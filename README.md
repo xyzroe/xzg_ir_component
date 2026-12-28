@@ -367,8 +367,8 @@ ESP-IDF are not included.
 
 The protocols cost 10.6 KB of flash and the air conditioner models 7.6 KB, both without static RAM (debug optimisation).
 
-Heap, calculated from the code: the task stack (5 KB) and, with a receiver, the frame buffers (3.8 KB on the ESP32, 8 KB on the
-ESP32-S3). Requests, codes and discovery messages are allocated while they are processed; loading a virtual device takes the size of its file and
+Heap, calculated from the code: the task stack (5 KB), only while there is work, and, with a receiver, the frame buffers (3.8 KB on the
+ESP32, 8 KB on the ESP32-S3), only while listening or learning (since 0.3.1). Requests, codes and discovery messages are allocated while they are processed; loading a virtual device takes the size of its file and
 about 1.7 KB.
 
 ## 🧪 Tests

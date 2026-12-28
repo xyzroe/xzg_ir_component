@@ -5,6 +5,10 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Package metadata: description names the 152 protocols and 33 air conditioner models; tags esp32, ir, climate.
+
 ## [0.3.1] - 2026-12-28
 
 ### Changed
