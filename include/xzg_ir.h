@@ -68,7 +68,7 @@ typedef struct {
 } xzg_ir_config_t;
 
 // Call once, before the MQTT client starts, also when no pin is set: presets can be edited without IR parts. Without pins
-// there is no RMT channel and no permanent task (a short-lived one serves requests). The struct is copied, the strings too.
+// there is no RMT channel. The task runs only while there is work or the receiver listens. The struct is copied, the strings too.
 // ESP_ERR_NO_MEM: not enough free heap (CONFIG_XZG_IR_MIN_FREE_HEAP), IR is off but presets work. Other errors: RMT or pin.
 esp_err_t xzg_ir_start(const xzg_ir_config_t *cfg);
 

@@ -5,6 +5,13 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-28
+
+### Changed
+
+- About 8 KB less internal RAM on ESP32 with IR pins set and `irRxPub` off: the worker task runs only while a request is served, a code is
+  sent or the receiver is wanted, and the receive buffers exist only while listening or learning. Before, both were permanent.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

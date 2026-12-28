@@ -429,6 +429,13 @@ void ir_core_frame(const int32_t *t, int n, int64_t start, bool cut)
     }
 }
 
+void ir_core_rx_no_mem(void) // listening continuously: the driver tries again
+{
+    if (!s_learning) return;
+    learn_end();
+    ir_core_reject("learn", "noMem");
+}
+
 void ir_core_tick(void)
 {
     if (s_learning)

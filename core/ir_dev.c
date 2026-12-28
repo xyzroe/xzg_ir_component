@@ -438,6 +438,7 @@ void ir_dev_open(const char *root)
     }
 }
 
+bool ir_dev_unsaved(void) { return s_dirty; }
 void ir_dev_tick(void)
 {
     if (!s_dirty || ir_core_sending() || ir_now_ms() - s_dirty_ms < WRITE_MS) return;

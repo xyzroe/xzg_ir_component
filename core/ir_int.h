@@ -143,6 +143,7 @@ void ir_core_reject(const char *cmd, const char *reason);
 void ir_core_frame(const int32_t *t, int n, int64_t start_us, bool cut);
 void ir_core_tx_done(void);
 void ir_core_tick(void);
+void ir_core_rx_no_mem(void);                              // no memory for the receiver: learning ends with an error
 bool ir_core_busy(void);                                   // short ticks wanted
 bool ir_core_tx(void);
 bool ir_core_rx(void);
