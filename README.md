@@ -168,16 +168,7 @@ cd examples/basic && idf.py set-target esp32s3 && idf.py build
 
 ## 🏗️ Architecture
 
-```text
- application (Wi-Fi / Ethernet, HTTP server, MQTT client, settings, filesystem)
-      |  xzg_ir_start(cfg) + function tables (ir_mqtt_io_t, ir_disc_io_t, ir_http_hooks_t)
- +----+------------------------------------------------------------------+
- | api/     REST /api/ir/*      mqtt/  topics, HA + HOMEd discovery       |
- | core/    commands, learning, JSON, codec, presets, virtual devices     |
- | driver/  worker task, RMT send and receive                             |
- +-----------------------------------------------------------------------+
-      IR LED (transistor)            IR receiver module
-```
+<p align="center"><img src="https://raw.githubusercontent.com/xyzroe/xzg_ir_component/main/docs/diagrams/architecture.svg" alt="Architecture: application, api/ and mqtt/, core/, driver/ worker task, IR LED and receiver" width="480"></p>
 
 Commands from MQTT, HTTP and C go through one command layer in one worker task; other tasks only post to its queue. The task
 exists only while there is work, a code is sent or the receiver listens. Topics, commands, events and errors:
