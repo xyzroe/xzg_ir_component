@@ -226,6 +226,8 @@ static void t_dev_control(void)
     EQ(mq("cmd/set", "{\"dev\":15,\"on\":true,\"osc\":true}"), err("set", "busy")); // 4 of 5 places used: all or nothing
     EQ(dev_state(15), FAN("false", "2", "false"));
     OK(drain() == 4);
+    EQ(mq("cmd/set", "{\"dev\":15,\"speed\":3,\"sync\":true}"), STATE(15, FAN("true", "3", "false"))); // the state only
+    OK(!ir_core_sending());
     // fan with a power toggle, no osc
     mq("cmd/dev_save", "{\"kind\":\"fan\",\"name\":\"p\",\"keys\":[{\"k\":\"power\",\"preset\":1},{\"k\":\"s1\",\"preset\":2},{\"k\":\"s2\",\"preset\":3}]}"); // 17
     EQ(mq("cmd/set", "{\"dev\":17,\"speed\":2}"), STATE(17, FAN("true", "2", "false")));
@@ -413,4 +415,76 @@ static void t_dev_codes(void) // protocol codes and models
     EQ(mq("cmd/ac_identify", "{\"timings\":[1]}"), err("ac_identify", "badCode"));
     EQ(mq("cmd/ac_identify", "5"), err("ac_identify", "badJson"));
     EQ(mq("cmd/ac_identify", "{\"protocol\":\"NEC\",\"address\":4,\"command\":8}"), ON ? "{\"event\":\"identified\",\"models\":[]}" : err("ac_identify", "noProtocols"));
+}
+
+static void t_dev_lamp(void)
+{
+#define LAMP(o, b, c) "{\"on\":" o ",\"br\":" b ",\"ct\":" c "}"
+#define K(k, p) "{\"k\":\"" k "\",\"preset\":" #p "}"
+    fresh();
+    ir_mqtt_on_connect();
+    presets(9); // power on off br br_up br_down ct ct_up ct_down
+    // one brightness key, 4 steps, down; two colour temperature keys, 3 steps
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"L\",\"br\":4,\"brDir\":\"down\",\"ct\":3,\"ctDir\":\"up\",\"keys\":[" K("power", 1) "," K("br", 4) "," K("ct_up", 8) "," K("ct_down", 9) "]}"), "ok"); // 10
+    EQ(dev_file(10), "{\"id\":10,\"kind\":\"lamp\",\"name\":\"L\",\"br\":4,\"brDir\":\"down\",\"ct\":3,\"keys\":[{\"k\":\"power\",\"preset\":1},{\"k\":\"br\",\"preset\":4},"
+                     "{\"k\":\"ct_up\",\"preset\":8},{\"k\":\"ct_down\",\"preset\":9}]}"); // no direction for two keys
+    EQ(dev_state(10), LAMP("false", "4", "1"));
+    EQ(mq("cmd/set", "{\"dev\":10,\"on\":true}"), STATE(10, LAMP("true", "4", "1")));
+    OK(air() == 1 && drain() == 1);
+    EQ(mq("cmd/set", "{\"dev\":10,\"br\":2}"), STATE(10, LAMP("true", "2", "1"))); // 4 -> 3 -> 2
+    OK(air() == 4 && s_air.n == 2 && s_air.timings[1] == -300000 && drain() == 2);
+    EQ(mq("cmd/set", "{\"dev\":10,\"br\":3}"), STATE(10, LAMP("true", "3", "1"))); // 2 -> 1 -> 4 -> 3
+    OK(drain() == 3);
+    EQ(mq("cmd/set", "{\"dev\":10,\"ct\":3}"), STATE(10, LAMP("true", "3", "3")));
+    OK(air() == 8 && drain() == 2);
+    EQ(mq("cmd/set", "{\"dev\":10,\"br\":4,\"ct\":1}"), STATE(10, LAMP("true", "4", "1")));
+    OK(air() == 4 && drain() == 3 + 2);
+    EQ(mq("cmd/set", "{\"dev\":10,\"on\":false,\"br\":2}"), err("set", "badValue"));
+    EQ(mq("cmd/set", "{\"dev\":10,\"br\":5}"), err("set", "badValue"));
+    EQ(mq("cmd/set", "{\"dev\":10,\"ct\":0}"), err("set", "badValue"));
+    EQ(mq("cmd/set", "{\"dev\":10,\"on\":false}"), STATE(10, LAMP("false", "4", "1")));
+    OK(air() == 1 && drain() == 1);
+    EQ(mq("cmd/set", "{\"dev\":10,\"br\":1}"), STATE(10, LAMP("true", "1", "1"))); // a level turns it on first
+    OK(air() == 1 && drain() == 1 + 3);
+    EQ(mq("cmd/press", "{\"dev\":10,\"k\":\"br\"}"), STATE(10, LAMP("true", "4", "1"))); // past the end
+    EQ(mq("cmd/press", "{\"dev\":10,\"k\":\"ct_up\"}"), STATE(10, LAMP("true", "4", "2")));
+    EQ(mq("cmd/press", "{\"dev\":10,\"k\":\"ct_down\"}"), STATE(10, LAMP("true", "4", "1")));
+    OK(drain() == 3);
+    EQ(mq("cmd/press", "{\"dev\":10,\"k\":\"ct_down\"}"), "{\"event\":\"sending\",\"dev\":10,\"k\":\"ct_down\"}"); // stops at 1
+    EQ(mq("cmd/press", "{\"dev\":10,\"k\":\"power\"}"), STATE(10, LAMP("false", "4", "1")));
+    EQ(mq("cmd/press", "{\"dev\":10,\"k\":\"br\"}"), "{\"event\":\"sending\",\"dev\":10,\"k\":\"br\"}"); // off: no change
+    OK(drain() == 3);
+    // sync: the state only
+    const int a0 = s_air_n;
+    EQ(mq("cmd/set", "{\"dev\":10,\"on\":true,\"br\":2,\"ct\":3,\"sync\":true}"), STATE(10, LAMP("true", "2", "3")));
+    EQ(mq("cmd/set", "{\"dev\":10,\"sync\":false,\"br\":2}"), STATE(10, LAMP("true", "2", "3")));
+    OK(s_air_n == a0 && !ir_core_sending());
+    // on and off keys, one brightness key with 2 steps: no direction needed; power only
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"M\",\"br\":2,\"keys\":[" K("on", 2) "," K("off", 3) "," K("br", 4) "," K("x", 5) "]}"), "ok"); // 11
+    EQ(mq("cmd/set", "{\"dev\":11,\"br\":1}"), STATE(11, "{\"on\":true,\"br\":1}"));
+    OK(air() == 2 && drain() == 1 + 1);
+    EQ(mq("cmd/set", "{\"dev\":11,\"on\":false}"), STATE(11, "{\"on\":false,\"br\":1}"));
+    OK(air() == 3 && drain() == 1);
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"N\",\"keys\":[" K("power", 1) "]}"), "ok"); // 12
+    EQ(dev_state(12), "{\"on\":false}");
+    // the state survives a restart; a smaller N keeps it in range
+    run(6000);
+    boot(true, true);
+    EQ(dev_state(10), LAMP("true", "2", "3"));
+    mq("cmd/dev_save", "{\"id\":10,\"kind\":\"lamp\",\"name\":\"L\",\"br\":4,\"brDir\":\"up\",\"ct\":2,\"keys\":[" K("power", 1) "," K("br", 4) "," K("ct", 7) "]}");
+    EQ(dev_state(10), LAMP("true", "2", "2"));
+    // bad devices
+    static const char *const BAD[] = {
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"br\":4,\"keys\":[" K("power", 1) "," K("br", 4) "]}",                         // one key, N > 2: direction
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"br\":4,\"brDir\":\"left\",\"keys\":[" K("power", 1) "," K("br", 4) "]}",     // bad direction
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"br\":17,\"keys\":[" K("power", 1) "," K("br_up", 5) "," K("br_down", 6) "]}", // N 2..16
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"ct\":1,\"keys\":[" K("power", 1) "," K("ct_up", 8) "," K("ct_down", 9) "]}",
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"br\":3,\"keys\":[" K("power", 1) "]}",                                        // steps, no keys
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"keys\":[" K("power", 1) "," K("ct", 7) "]}",                                  // keys, no steps
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"ct\":3,\"keys\":[" K("power", 1) "," K("ct_up", 8) "]}",                      // one of two keys
+        "{\"kind\":\"lamp\",\"name\":\"B\",\"keys\":[" K("on", 2) "]}",                                                    // no way to turn it off
+    };
+    for (int i = 0; i < (int)(sizeof(BAD) / sizeof(*BAD)); i++) EQ(dev_new(BAD[i]), "badValue");
+#undef LAMP
+#undef K
 }

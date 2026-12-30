@@ -6,6 +6,9 @@
 #include "ir_dev.h"
 
 static const char *TAG = "ir";
+#ifndef CONFIG_XZG_IR_PRESS_GAP_MS
+#define CONFIG_XZG_IR_PRESS_GAP_MS 300 // host tests
+#endif
 #define QUEUE 4            // codes waiting behind the one being sent
 #define NOISE_MIN 6        // shorter frames are noise (or NEC repeat marks)
 // A single mark (IR_LEAD_US) belongs to the next code after a space of at most LEAD_GAP_US, when that has LEAD_MIN timings:
@@ -23,7 +26,7 @@ static char s_root[64];
 static ir_settings_t s_set = IR_SETTINGS_DEFAULT; // guarded by ir_lock()
 static bool s_tx, s_rx, s_listen;                 // s_listen: value in the last status
 
-typedef struct { ir_code_t code; int id; } job_t;
+typedef struct { ir_code_t code; int id; uint8_t left; } job_t; // left: presses of the same code still to send
 static job_t s_job[QUEUE + 1];                    // [0] = being sent
 static int s_jobs;
 static int64_t s_tx_to = -1;                      // end of the last sending, us; -1 = none yet, INT64_MAX = running
@@ -214,7 +217,7 @@ static void tx_next(void)
     }
 }
 
-static const char *tx_add(ir_code_t *c, int id) // takes the memory
+static const char *tx_add(ir_code_t *c, int id, uint8_t presses, int32_t gap_us) // takes the memory; gap: pause after the code
 {
     if (!s_tx) return "noTx";
     if (s_cfg.blocked && s_cfg.blocked()) return "blocked";
@@ -222,8 +225,9 @@ static const char *tx_add(ir_code_t *c, int id) // takes the memory
     if (e) return e;
     if (s_jobs > QUEUE) return "busy";
     int32_t *t = (c->n & 1) && c->n < IR_TIMINGS_MAX ? realloc(c->timings, (c->n + 1) * sizeof(*t)) : NULL;
-    if (t) { c->timings = t; t[c->n++] = -IR_REPEAT_GAP_US; } // the next code may follow at once: pause as between repeats
-    s_job[s_jobs] = (job_t){*c, id};
+    if (t) { c->timings = t; t[c->n++] = -gap_us; } // the next code may follow at once: pause as between repeats
+    else if (!(c->n & 1) && gap_us > IR_REPEAT_GAP_US && c->timings[c->n - 1] > -gap_us) c->timings[c->n - 1] = -gap_us;
+    s_job[s_jobs] = (job_t){*c, id, presses};
     c->timings = NULL;
     c->proto = NULL;
     return s_jobs++ ? NULL : (tx_next(), NULL);
@@ -231,7 +235,7 @@ static const char *tx_add(ir_code_t *c, int id) // takes the memory
 
 const char *ir_core_send(ir_code_t *c)
 {
-    const char *e = tx_add(c, 0);
+    const char *e = tx_add(c, 0, 1, IR_REPEAT_GAP_US);
     if (e) ir_core_reject("send", e);
     ir_pub_status();
     return e;
@@ -242,6 +246,7 @@ void ir_core_tx_done(void)
     if (!s_jobs) return;
     ir_out_t o = {0};
     s_tx_to = ir_now_us();
+    if (s_job[0].left > 1) { s_job[0].left--; tx_next(); return; } // the next press of the same code
     s_n_sent++;
     ir_out_raw(&o, "{\"event\":\"sent\"");
     if (s_job[0].id) ir_out_fmt(&o, ",\"id\":%d", s_job[0].id);
@@ -580,18 +585,22 @@ static const char *dev_send(const char *js, int len, bool press, ir_out_t *o)
 {
     ir_devset_t q;
     ir_code_t c[IR_DEV_CODES] = {0};
+    uint8_t times[IR_DEV_CODES];
     int n = 0;
     const char *e = ir_json_devset(js, len, &q);
     if (e) return e;
-    if (!ir_dev_id(q.dev)) return "notFound";
-    if (!s_tx) return "noTx";
-    e = ir_dev_plan(&q, press, c, &n);
-    if (!e && s_jobs + n > QUEUE + 1) e = "busy"; // all or nothing
-    for (int i = 0; !e && i < n; i++) e = ir_code_check(&c[i]);
-    for (int i = 0; !e && i < n; i++) e = tx_add(&c[i], 0);
+    const ir_dev_t *d = ir_dev_id(q.dev);
+    const bool sync = q.has & IR_S_SYNC; // only the state, nothing is sent
+    if (!d) return "notFound";
+    if (!s_tx && !sync) return "noTx";
+    e = ir_dev_plan(&q, press, c, times, &n);
+    const int32_t gap = d->kind == IR_DEV_LAMP ? CONFIG_XZG_IR_PRESS_GAP_MS * 1000 : IR_REPEAT_GAP_US;
+    if (!e && !sync && s_jobs + n > QUEUE + 1) e = "busy"; // all or nothing
+    for (int i = 0; !e && !sync && i < n; i++) e = ir_code_check(&c[i]);
+    for (int i = 0; !e && !sync && i < n; i++) e = tx_add(&c[i], 0, times[i], gap);
     for (int i = 0; i < IR_DEV_CODES; i++) ir_code_free(&c[i]);
     if (e) return e;
-    if (ir_dev_commit(q.dev) || !press) { state_event(q.dev, o); return NULL; }
+    if (ir_dev_commit(q.dev) || !press || sync) { state_event(q.dev, o); return NULL; }
     ir_out_fmt(o, "{\"event\":\"sending\",\"dev\":%d,\"k\":", q.dev);
     ir_out_str(o, q.k);
     ir_out_raw(o, "}");
@@ -617,7 +626,7 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
     if (IS("send"))
     {
         if (!obj) return "badJson";
-        if ((e = tx_add(&q->code, 0))) return e;
+        if ((e = tx_add(&q->code, 0, 1, IR_REPEAT_GAP_US))) return e;
         ir_out_raw(o, "{\"event\":\"sending\"}");
         return NULL;
     }
@@ -628,7 +637,7 @@ static const char *run_cmd(const char *name, const char *js, int len, ir_req_t *
         if ((e = find(q, &id))) return e;
         if (!s_tx) return "noTx";
         if ((e = ir_store_load(id, &c))) return e;
-        e = tx_add(&c, id);
+        e = tx_add(&c, id, 1, IR_REPEAT_GAP_US);
         ir_code_free(&c);
         if (e) return e;
         ir_out_fmt(o, "{\"event\":\"sending\",\"id\":%d}", id);

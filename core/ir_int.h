@@ -80,13 +80,14 @@ bool ir_rd_num(ir_rd_t *r, long *v, int mul);
 bool ir_rd_skip(ir_rd_t *r);
 int ir_word(const char *const *words, const char *s, int len); // -1 = unknown
 // payload of press and set, also the saved states
-enum { IR_S_ON = 1, IR_S_OSC = 2, IR_S_SPEED = 4, IR_S_MODE = 8, IR_S_LAST = 16, IR_S_TEMP = 32, IR_S_FAN = 64, IR_S_SWING = 128 };
+enum { IR_S_ON = 1, IR_S_OSC = 2, IR_S_SPEED = 4, IR_S_MODE = 8, IR_S_LAST = 16, IR_S_TEMP = 32, IR_S_FAN = 64, IR_S_SWING = 128,
+       IR_S_BR = 256, IR_S_CT = 512, IR_S_SYNC = 1024 }; // BR << i: lv[i]; SYNC: take the state, send nothing
 typedef struct {
     unsigned has;
     int dev;                                               // 0 = missing
     char k[20];
     bool on, osc;
-    uint8_t speed, mode, last, t2, fan, swing;
+    uint8_t speed, mode, last, t2, fan, swing, lv[2];
 } ir_devset_t;
 const char *ir_json_devset(const char *js, int len, ir_devset_t *q);
 
@@ -128,7 +129,7 @@ const char *ir_store_new_id(void);                         // ir_store_next_id()
 // ---- virtual devices: what core/ir_dev.h does not need to show ----
 #define IR_DEV_CODES 3                                     // most codes of one set: fan power, speed, osc
 uint32_t ir_dev_bytes(void);
-const char *ir_dev_plan(const ir_devset_t *q, bool press, ir_code_t c[IR_DEV_CODES], int *n); // the codes to send; free them always
+const char *ir_dev_plan(const ir_devset_t *q, bool press, ir_code_t c[IR_DEV_CODES], uint8_t times[IR_DEV_CODES], int *n); // the codes to send, each times[i] presses; free them always
 bool ir_dev_commit(int id);                                // the planned state is true now; false = it is the old one
 bool ir_dev_received(int id, const ir_proto_t *p);         // true = the state changed
 void ir_dev_models(ir_out_t *o);                           // answer of ac_models

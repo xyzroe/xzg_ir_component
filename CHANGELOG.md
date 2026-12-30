@@ -5,6 +5,11 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Lamp device (`kind` `lamp`): power, brightness and colour temperature in 2..16 steps, by one cycling key or up/down keys; a set sends as many presses as needed (`CONFIG_XZG_IR_PRESS_GAP_MS`, 300 ms apart). Home Assistant `light`, HOMEd `light`. A firmware with an older component skips lamp files.
+- `set` with `"sync":true` takes the state without sending, for every device kind.
+
 ### Changed
 
 - Package metadata: description names the 152 protocols and 33 air conditioner models; tags esp32, ir-remote, climate.

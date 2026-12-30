@@ -25,6 +25,7 @@ static void t_topics(void)
         {"dev/32/set", "", "set "},
         {"dev/32/set/mode", "cool", "set {\"dev\":32,\"mode\":\"cool\"}"},
         {"dev/32/set/temp", "23.5", "set {\"dev\":32,\"temp\":23.5}"},
+        {"dev/40/set/br", "3", "set {\"dev\":40,\"br\":3}"},
         {"dev/32/set/temp", "-1", "set {\"dev\":32,\"temp\":-1}"},
         {"dev/32/set/temp", "", "set {\"dev\":32,\"temp\":\"\"}"},
         {"dev/32/set/on", "true", "set {\"dev\":32,\"on\":true}"}, // power topic of climate
@@ -66,6 +67,20 @@ static void t_topics(void)
     OK(strlen(s_posted) < 100 && !strncmp(s_posted, "press {\"dev\":1,\"k\":\"aaa", 23));
     ir_mqtt_reject("XZG/ir/dev/1/set/mode", 21, "busy");
     EQ(s_posted, "set !busy");
+}
+
+static void t_discovery_lamp(void)
+{
+    static const char LAMP[] = "{\"kind\":\"lamp\",\"name\":\"Lamp\",\"br\":5,\"brDir\":\"up\",\"ct\":3,\"keys\":[{\"k\":\"power\",\"preset\":1},"
+                               "{\"k\":\"br\",\"preset\":2},{\"k\":\"ct_up\",\"preset\":3},{\"k\":\"ct_down\",\"preset\":4},{\"k\":\"night\",\"preset\":5}]}";
+    int id;
+    fresh();
+    OK(!ir_dev_save(LAMP, strlen(LAMP), &id) && id == 1);
+    ir_mqtt_on_connect();
+    run(5000);
+    golden("ha_dev_lamp.json", ret(HA "device/XZG-1A2B-ir_d1/config"));
+    golden("homed_dev_lamp.json", ret(HOMED "_d1"));
+    EQ(ret("XZG/ir/dev/1/state"), "{\"on\":false,\"br\":5,\"ct\":1}");
 }
 
 static void t_discovery_dev(void)
@@ -293,5 +308,6 @@ static void t_discovery(void)
     struct stat sb;
     OK(s_pubs == n && !ir_pub_busy() && stat(s_root_, &sb) != 0);
     t_discovery_dev();
+    t_discovery_lamp();
     fresh(); // the discovery io back
 }

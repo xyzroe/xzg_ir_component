@@ -53,9 +53,11 @@ void ir_ha_fixed(ir_out_t *o, int i, const ir_disc_ctx_t *c)
 }
 
 // ---- virtual devices: one message per device ----
-bool ir_fan_button(const ir_dev_full_t *d, const char *k)
+bool ir_own_button(const ir_dev_full_t *d, const char *k)
 {
     int n, used = 0;
+    static const char *const LAMP[] = {"power", "on", "off", "br", "br_up", "br_down", "ct", "ct_up", "ct_down", NULL};
+    if (d->kind == IR_DEV_LAMP) return ir_word(LAMP, k, strlen(k)) < 0;
     if (d->kind != IR_DEV_FAN) return true;
     if (sscanf(k, "s%2d%n", &n, &used) == 1 && !k[used] && n >= 1 && n <= d->speeds) return false;
     return strcmp(k, "off") && strcmp(k, "power") && strcmp(k, "osc");
@@ -71,7 +73,7 @@ void ir_key_title(ir_out_t *o, const ir_key_t *k)
     ir_out_str(o, b);
 }
 
-// One control: command topic .../set/<field>, state = <field> of .../state
+// One control: command topic .../set/<field>, state = <field> of .../state; tpl_key NULL: no template
 static void control(ir_out_t *o, const ir_disc_ctx_t *c, int id, const char *ha, const char *field, const char *tpl_key, const char *filter)
 {
     char k[24], leaf[40];
@@ -81,7 +83,7 @@ static void control(ir_out_t *o, const ir_disc_ctx_t *c, int id, const char *ha,
     snprintf(k, sizeof(k), "%sstat_t", ha);
     snprintf(leaf, sizeof(leaf), "/ir/dev/%d/state", id);
     topic(o, k, c, leaf);
-    ir_out_fmt(o, ",\"%s%s\":\"{{ value_json.%s%s }}\"", ha, tpl_key, field, filter);
+    if (tpl_key) ir_out_fmt(o, ",\"%s%s\":\"{{ value_json.%s%s }}\"", ha, tpl_key, field, filter);
 }
 
 static void climate(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c)
@@ -135,6 +137,23 @@ static void fan(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t
     }
 }
 
+// ct 1..N = 2700..6500 K
+static void light(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c)
+{
+    const int b = d->steps[0], t = d->steps[1];
+    control(o, c, id, "", "on", "stat_val_tpl", "|lower");
+    ir_out_raw(o, ",\"pl_on\":\"true\",\"pl_off\":\"false\"");
+    if (b)
+    {
+        control(o, c, id, "bri_", "br", "val_tpl", "");
+        ir_out_fmt(o, ",\"bri_scl\":%d,\"bri_cmd_tpl\":\"{{ [value, 1]|max }}\"", b);
+    }
+    if (!t) return;
+    control(o, c, id, "clr_temp_", "ct", NULL, NULL);
+    ir_out_fmt(o, ",\"clr_temp_val_tpl\":\"{{ 2700 + (value_json.ct - 1) * 3800 // %d }}\"", t - 1);
+    ir_out_fmt(o, ",\"clr_temp_cmd_tpl\":\"{{ ((value - 2700) * %d / 3800)|round|int + 1 }}\"", t - 1);
+    ir_out_raw(o, ",\"clr_temp_klv\":true,\"min_klv\":2700,\"max_klv\":6500");
+}
 void ir_ha_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c)
 {
     char b[96], leaf[32];
@@ -154,7 +173,7 @@ void ir_ha_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t 
     for (int i = 0; d->kind != IR_DEV_AC && i < d->nkeys; i++)
     {
         const ir_key_t *k = &d->keys[i];
-        if (!ir_fan_button(d, k->k)) continue;
+        if (!ir_own_button(d, k->k)) continue;
         ir_out_raw(o, sep);
         ir_out_str(o, k->k);
         ir_out_raw(o, ":{\"p\":\"button\",\"name\":");
@@ -166,13 +185,14 @@ void ir_ha_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t 
         ir_out_raw(o, "}");
         sep = ",";
     }
-    if (d->kind != IR_DEV_REMOTE) // last: it wins over a key with the id "fan"
+    if (d->kind != IR_DEV_REMOTE) // last: it wins over a key with the id "fan" or "lamp"
     {
-        const bool ac = d->kind == IR_DEV_AC;
-        ir_out_fmt(o, "%s\"%s\":{\"p\":\"%s\",\"name\":null", sep, ac ? "ac" : "fan", ac ? "climate" : "fan"); // null: the name of the device
-        snprintf(b, sizeof(b), "ir_d%d-%s", id, ac ? "ac" : "fan");
+        static const char *const ENT[IR_DEV_KINDS][2] = {{0}, {"ac", "climate"}, {"fan", "fan"}, {"lamp", "light"}};
+        const char *const *e = ENT[d->kind];
+        ir_out_fmt(o, "%s\"%s\":{\"p\":\"%s\",\"name\":null", sep, e[0], e[1]); // null: the name of the device
+        snprintf(b, sizeof(b), "ir_d%d-%s", id, e[0]);
         uid(o, c, b);
-        (ac ? climate : fan)(o, id, d, c);
+        (d->kind == IR_DEV_AC ? climate : d->kind == IR_DEV_FAN ? fan : light)(o, id, d, c);
         ir_out_raw(o, "}");
     }
     ir_out_raw(o, "}}");

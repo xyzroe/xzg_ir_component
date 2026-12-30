@@ -13,7 +13,7 @@ void ir_ha_fixed(ir_out_t *o, int i, const ir_disc_ctx_t *c);
 void ir_ha_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c);
 void ir_homed_device(ir_out_t *o, const ir_disc_ctx_t *c);
 void ir_homed_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c);
-bool ir_fan_button(const ir_dev_full_t *d, const char *k);                  // a key of its own, not part of the fan entity
+bool ir_own_button(const ir_dev_full_t *d, const char *k);                  // a key of its own, not part of the fan or lamp entity
 void ir_key_title(ir_out_t *o, const ir_key_t *k);                          // name, else "Vol up" for vol_up
 // Queue, called by ir_mqtt.c in the worker task
 void ir_disc_connected(void);

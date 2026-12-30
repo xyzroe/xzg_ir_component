@@ -1,5 +1,5 @@
 #pragma once
-// Virtual devices: remote, air conditioner, fan. Runs in the worker task. JSON: docs/IR_INTERFACES.md
+// Virtual devices: remote, air conditioner, fan, lamp. Runs in the worker task. JSON: docs/IR_INTERFACES.md
 #include "ir_ac.h"
 
 #define IR_DEV_MAX 16
@@ -7,11 +7,12 @@
 #define IR_KEY_ID 16            // characters of a key id: a-z 0-9 _
 #define IR_KEY_BYTES 40         // longest key text with the final zero: "fan_only/23.5/medium_high/horizontal"
 
-typedef enum { IR_DEV_REMOTE, IR_DEV_AC, IR_DEV_FAN, IR_DEV_KINDS } ir_dev_kind_t; // "remote" "ac" "fan"
+typedef enum { IR_DEV_REMOTE, IR_DEV_AC, IR_DEV_FAN, IR_DEV_LAMP, IR_DEV_KINDS } ir_dev_kind_t; // "remote" "ac" "fan" "lamp"
 extern const char *const ir_dev_kinds[IR_DEV_KINDS + 1];
 
 typedef struct { bool on, osc; uint8_t speed; } ir_fan_state_t; // speed: 1.., the one for "on" when off
-typedef union { ir_ac_state_t ac; ir_fan_state_t fan; } ir_dev_state_t;
+typedef struct { bool on; uint8_t lv[2]; } ir_lamp_state_t; // lv: brightness, colour temperature 1..N, 0 = the lamp has none
+typedef union { ir_ac_state_t ac; ir_fan_state_t fan; ir_lamp_state_t lamp; } ir_dev_state_t;
 
 typedef struct {                // always in RAM
     uint16_t id;
@@ -37,6 +38,7 @@ typedef struct {                // the whole device, from its file; the texts be
     bool no_model;
     ir_ac_caps_t caps;          // ac: of the model, or what the learned keys can do
     int speeds;                 // fan: keys s1..sN
+    uint8_t steps[2], dir[2];   // lamp "br" "ct": steps 0 = none or 2..16; one key: dir 0 = up (not saved), 1 = up, 2 = down
     int nkeys;
     ir_key_t *keys;
     char *mem;                  // internal

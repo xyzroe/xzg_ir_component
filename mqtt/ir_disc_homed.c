@@ -76,18 +76,19 @@ static void words(ir_out_t *o, const char *name, const char *const *w, unsigned 
 void ir_homed_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx_t *c)
 {
     const ir_ac_caps_t *a = &d->caps;
-    const bool ac = d->kind == IR_DEV_AC, fan = d->kind == IR_DEV_FAN, speed = fan && d->speeds > 1, osc = fan && ir_dev_key(d, "osc");
-    char b[IR_NAME_BYTES + 96];
+    const bool ac = d->kind == IR_DEV_AC, lamp = d->kind == IR_DEV_LAMP, fan = d->kind == IR_DEV_FAN || lamp, speed = fan && d->speeds > 1, osc = fan && ir_dev_key(d, "osc");
+    const int b0 = lamp ? d->steps[0] : 0, t0 = lamp ? d->steps[1] : 0;
+    char b[IR_NAME_BYTES + 96], in[64], out[64];
     snprintf(b, sizeof(b), "%s (%s d%d)", d->name, c->id, id); // HOMEd refuses a second device with the same name
     head(o, c, b);
-    ir_out_raw(o, ac ? "\"thermostat\"" : fan ? "\"switch\"" : "");
+    ir_out_raw(o, ac ? "\"thermostat\"" : lamp ? "\"light\"" : fan ? "\"switch\"" : "");
     if (speed) ir_out_raw(o, ",\"speed\"");
     if (osc) ir_out_raw(o, ",\"oscillation\"");
     const char *sep = fan ? "," : "";
     // the buttons three times: exposes, options, bindings
     for (int i = 0; !ac && i < d->nkeys; i++)
     {
-        if (!ir_fan_button(d, d->keys[i].k)) continue;
+        if (!ir_own_button(d, d->keys[i].k)) continue;
         key_id(b, d->keys[i].k);
         ir_out_fmt(o, "%s\"%s\"", sep, b);
         sep = ",";
@@ -103,13 +104,18 @@ void ir_homed_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx
         if (a->fans) { ir_out_raw(o, ","); words(o, "fanMode", ir_ac_fans, a->fans); }
         if (a->swings) { ir_out_raw(o, ","); words(o, "swingMode", ir_ac_swings, a->swings); }
     }
-    if (fan) ir_out_raw(o, "\"switch\":{\"icon\":\"mdi:fan\"}");
+    if (lamp) // level 0..255, colour temperature in mired: 370 (2700 K) at ct 1 .. 153 (6500 K) at ct N
+    {
+        ir_out_fmt(o, "\"light\":[%s%s%s]", b0 ? "\"level\"" : "", b0 && t0 ? "," : "", t0 ? "\"colorTemperature\"" : "");
+        if (t0) ir_out_raw(o, ",\"colorTemperature\":{\"min\":153,\"max\":370}");
+    }
+    else if (fan) ir_out_raw(o, "\"switch\":{\"icon\":\"mdi:fan\"}");
     if (speed) ir_out_fmt(o, ",\"speed\":{\"type\":\"number\",\"min\":1,\"max\":%d,\"control\":true}", d->speeds);
     if (osc) ir_out_raw(o, ",\"oscillation\":{\"type\":\"toggle\",\"control\":true}");
     sep = fan ? "," : "";
     for (int i = 0; !ac && i < d->nkeys; i++)
     {
-        if (!ir_fan_button(d, d->keys[i].k)) continue;
+        if (!ir_own_button(d, d->keys[i].k)) continue;
         key_id(b, d->keys[i].k);
         ir_out_fmt(o, "%s\"%s\":{\"type\":\"button\",\"title\":", sep, b);
         ir_key_title(o, &d->keys[i]);
@@ -126,13 +132,27 @@ void ir_homed_dev(ir_out_t *o, int id, const ir_dev_full_t *d, const ir_disc_ctx
     }
     if (fan) value(o, c, id, "status", "on", "{{ on if json.on == true else off }}", "{{ true if value == on else false }}");
     if (speed) { ir_out_raw(o, ","); value(o, c, id, "speed", "speed", NULL, NULL); }
+    if (b0)
+    {
+        snprintf(in, sizeof(in), "{{ round ( json.br * 255 / %d ) }}", b0);
+        snprintf(out, sizeof(out), "{{ max ( 1 , round ( value * %d / 255 ) ) }}", b0);
+        ir_out_raw(o, ",");
+        value(o, c, id, "level", "br", in, out);
+    }
+    if (t0)
+    {
+        snprintf(in, sizeof(in), "{{ round ( 370 - ( json.ct - 1 ) * 217 / %d ) }}", t0 - 1);
+        snprintf(out, sizeof(out), "{{ round ( 1 + ( 370 - value ) * %d / 217 ) }}", t0 - 1);
+        ir_out_raw(o, ",");
+        value(o, c, id, "colorTemperature", "ct", in, out);
+    }
     if (osc) { ir_out_raw(o, ","); value(o, c, id, "oscillation", "osc", NULL, NULL); }
     sep = fan ? "," : "";
     char leaf[32];
     snprintf(leaf, sizeof(leaf), "/ir/dev/%d/press", id);
     for (int i = 0; !ac && i < d->nkeys; i++)
     {
-        if (!ir_fan_button(d, d->keys[i].k)) continue;
+        if (!ir_own_button(d, d->keys[i].k)) continue;
         key_id(b, d->keys[i].k);
         ir_out_raw(o, sep);
         bind(o, c, b, NULL, NULL, leaf, d->keys[i].k);
