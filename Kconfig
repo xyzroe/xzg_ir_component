@@ -28,6 +28,13 @@ menu "XZG IR"
         depends on XZG_IR
         range 1 20
         default 6
+    config XZG_IR_PRESS_GAP_MS
+        int "Pause between presses of a lamp key, ms"
+        depends on XZG_IR
+        range 100 2000
+        default 300
+        help
+            A lamp steps its brightness or colour temperature one press at a time; it misses presses that come too fast.
     config XZG_IR_MIN_FREE_HEAP
         int "Free internal heap needed to start, bytes"
         depends on XZG_IR

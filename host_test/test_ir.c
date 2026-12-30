@@ -1115,7 +1115,7 @@ int main(void)
     s_event = strdup("");
     t_vectors(); t_generator(); t_bad_input(); t_names(); t_commands(); t_receive();
     t_listen(); t_learn(); t_save_last();
-    t_lead(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_files(); t_dev_codes(); t_http();
+    t_lead(); t_match(); t_protocols(); t_store(); t_discovery(); t_devices(); t_dev_json(); t_dev_control(); t_dev_lamp(); t_dev_files(); t_dev_codes(); t_http();
     printf("%d checks, %d failed\n", s_ok + s_fail, s_fail);
     return s_fail != 0;
 }

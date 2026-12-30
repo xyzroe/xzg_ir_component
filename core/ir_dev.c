@@ -11,10 +11,11 @@ static const char *TAG = "ir_dev";
 #define WRITE_MS 5000      // from the last change of a state to its file
 #define CLEAR_MAX 32       // removed devices whose messages wait to be cleared; without MQTT nobody clears them
 #define SPEEDS 12
+#define STEPS 16          // lamp: most steps of brightness and colour temperature
 #define TEXT_MAX 128       // characters of roomTopic, roomTpl
 #define IDENT "abcdefghijklmnopqrstuvwxyz0123456789_"
 
-typedef struct { ir_dev_t d; uint16_t size; uint8_t model, speeds; ir_ac_caps_t caps; } rec_t; // d is the first member
+typedef struct { ir_dev_t d; uint16_t size; uint8_t model, speeds, steps[2]; ir_ac_caps_t caps; } rec_t; // d is the first member
 static rec_t *s_r;
 static int s_n;
 static uint16_t s_clear[CLEAR_MAX];
@@ -22,6 +23,7 @@ static int s_nclear;
 static bool s_dirty;
 static uint32_t s_dirty_ms;
 static ir_dev_state_t s_plan;
+static const char *const LAMP_KEYS[2][3] = {{"br", "br_up", "br_down"}, {"ct", "ct_up", "ct_down"}}; // one key cycles, two stop at 1 and N
 
 typedef struct {           // in front of the text in ir_dev_full_t.mem
     int id, base_len;      // id -1 = missing
@@ -58,6 +60,11 @@ static void fit(const rec_t *r, ir_dev_state_t *st) // values the device does no
     const ir_ac_caps_t *c = &r->caps;
     ir_ac_state_t *a = &st->ac;
     if (r->d.kind == IR_DEV_FAN && (st->fan.speed < 1 || st->fan.speed > r->speeds)) st->fan.speed = 1;
+    for (int i = 0; r->d.kind == IR_DEV_LAMP && i < 2; i++) // new: full brightness, the warmest light
+    {
+        const uint8_t n = r->steps[i], v = st->lamp.lv[i];
+        st->lamp.lv[i] = !n ? 0 : v > n ? n : v ? v : i ? 1 : n;
+    }
     if (r->d.kind != IR_DEV_AC) return;
     if (!has(c->modes, a->mode)) a->mode = IR_AC_OFF;
     if (!a->last || !has(c->modes, a->last)) a->last = first(c->modes & ~1u);
@@ -69,6 +76,7 @@ static bool same_state(const rec_t *r, const ir_dev_state_t *b)
 {
     const ir_dev_state_t *a = &r->d.st;
     if (r->d.kind == IR_DEV_AC) return !memcmp(&a->ac, &b->ac, sizeof(a->ac)); // bytes only, no padding
+    if (r->d.kind == IR_DEV_LAMP) return !memcmp(&a->lamp, &b->lamp, sizeof(a->lamp));
     return a->fan.on == b->fan.on && a->fan.osc == b->fan.osc && a->fan.speed == b->fan.speed;
 }
 static bool take(rec_t *r, const ir_dev_state_t *st)
@@ -94,6 +102,11 @@ void ir_dev_state(ir_out_t *o, const ir_dev_t *d)
     if (d->kind == IR_DEV_AC) ac_state(o, &d->st.ac, &((const rec_t *)d)->caps);
     if (d->kind == IR_DEV_FAN)
         ir_out_fmt(o, "{\"on\":%s,\"speed\":%u,\"osc\":%s}", f->on ? "true" : "false", f->speed, f->osc ? "true" : "false");
+    if (d->kind != IR_DEV_LAMP) return;
+    ir_out_fmt(o, "{\"on\":%s", d->st.lamp.on ? "true" : "false");
+    for (int i = 0; i < 2; i++)
+        if (d->st.lamp.lv[i]) ir_out_fmt(o, ",\"%s\":%u", LAMP_KEYS[i][0], d->st.lamp.lv[i]);
+    ir_out_raw(o, "}");
 }
 
 // {"clear":[3],"states":[{"dev":32,"mode":"cool",...}]}
@@ -140,6 +153,7 @@ static const char *states_field(ir_rd_t *r, const char *key, void *arg)
         rec_t *d = ir_json_devset(s, r->p - s, &q) ? NULL : rec(q.dev);
         if (!d) continue;
         if (d->d.kind == IR_DEV_AC) d->d.st.ac = (ir_ac_state_t){q.mode, q.last, q.t2, q.fan, q.swing};
+        else if (d->d.kind == IR_DEV_LAMP) d->d.st.lamp = (ir_lamp_state_t){q.on, {q.lv[0], q.lv[1]}};
         else d->d.st.fan = (ir_fan_state_t){.on = q.on, .osc = q.osc, .speed = q.speed};
         fit(d, &d->d.st);
     } while (ir_rd_ch(r, ','));
@@ -224,6 +238,23 @@ static const char *dev_field(ir_rd_t *r, const char *key, void *arg)
     if (!strcmp(key, "base")) return span(r, &p->base, &p->base_len);
     if (!strcmp(key, "roomTopic")) return text(r, &d->room, TEXT_MAX);
     if (!strcmp(key, "roomTpl")) return text(r, &d->room_tpl, TEXT_MAX);
+    for (int i = 0; i < 2; i++)
+    {
+        static const char *const DIRS[] = {"-", "up", "down", NULL};
+        if (!strcmp(key, LAMP_KEYS[i][0]))
+        {
+            if (ir_rd_word(r, "null")) return NULL;
+            if (!ir_rd_num(r, &v, 1) || v < 2 || v > STEPS) return "badValue";
+            d->steps[i] = v;
+            return NULL;
+        }
+        if (strncmp(key, LAMP_KEYS[i][0], 2) || strcmp(key + 2, "Dir")) continue;
+        if ((e = text(r, &s, IR_KEY_ID))) return e;
+        const int w = s ? ir_word(DIRS, s, strlen(s)) : 0;
+        if (w < 1) return s ? "badValue" : NULL;
+        d->dir[i] = w;
+        return NULL;
+    }
     if (strcmp(key, "keys")) return ir_rd_skip(r) ? NULL : "badJson";
     d->nkeys = 0;
     if (!ir_rd_ch(r, '[')) return "badJson";
@@ -276,6 +307,18 @@ static bool state_key(const char *k, ir_ac_state_t *a, unsigned *miss)
     return v[0] != IR_AC_OFF;
 }
 
+static bool lamp_two(const ir_dev_full_t *d, int i) { return ir_dev_key(d, LAMP_KEYS[i][1]) && ir_dev_key(d, LAMP_KEYS[i][2]); }
+static const char *lamp_check(ir_dev_full_t *d)
+{
+    if (!ir_dev_key(d, "power") && !(ir_dev_key(d, "on") && ir_dev_key(d, "off"))) return "badValue";
+    for (int i = 0; i < 2; i++)
+    {
+        const bool two = lamp_two(d, i), one = ir_dev_key(d, LAMP_KEYS[i][0]);
+        if (two || d->steps[i] < 3) d->dir[i] = 0; // a direction only for one key with more than 2 steps
+        if (!d->steps[i] != !(one || two) || (one && !two && d->steps[i] > 2 && !d->dir[i])) return "badValue";
+    }
+    return NULL;
+}
 static const char *check(ir_dev_full_t *d) // also fills caps, model, speeds
 {
     const priv_t *p = PRIV(d);
@@ -320,6 +363,7 @@ static const char *check(ir_dev_full_t *d) // also fills caps, model, speeds
     }
     if (d->kind == IR_DEV_AC) return d->caps.modes == 1 << IR_AC_OFF ? "badValue" : NULL;
     if (d->kind == IR_DEV_REMOTE) return NULL;
+    if (d->kind == IR_DEV_LAMP) return lamp_check(d);
     while (speeds >> d->speeds & 1) d->speeds++;
     return speeds && !(speeds >> d->speeds) && (ir_dev_key(d, "off") || ir_dev_key(d, "power")) ? NULL : "badValue";
 }
@@ -373,6 +417,7 @@ static void describe(rec_t *r, const ir_dev_full_t *d, size_t size)
     r->size = size;
     r->model = d->model;
     r->speeds = d->speeds;
+    memcpy(r->steps, d->steps, sizeof(r->steps));
     r->caps = d->caps;
 }
 static void new_state(rec_t *r, const ir_dev_full_t *d)
@@ -502,6 +547,11 @@ static const char *out_dev(ir_out_t *o, const ir_dev_full_t *d, int id) // the f
     opt(o, "tpl", p->tpl);
     opt(o, "roomTopic", d->room);
     opt(o, "roomTpl", d->room_tpl);
+    for (int i = 0; d->kind == IR_DEV_LAMP && i < 2; i++)
+    {
+        if (d->steps[i]) ir_out_fmt(o, ",\"%s\":%u", LAMP_KEYS[i][0], d->steps[i]);
+        if (d->dir[i]) ir_out_fmt(o, ",\"%sDir\":\"%s\"", LAMP_KEYS[i][0], d->dir[i] == 2 ? "down" : "up");
+    }
     if (d->kind == IR_DEV_AC && p->model)
     {
         opt(o, "model", p->model);
@@ -720,6 +770,53 @@ static const char *plan_fan(const ir_dev_full_t *d, const ir_devset_t *q, ir_cod
     return e;
 }
 
+static int lamp_move(const ir_dev_full_t *d, int i, int from, int to, const ir_key_t **k) // -> presses
+{
+    const int n = d->steps[i];
+    if (lamp_two(d, i)) { *k = ir_dev_key(d, LAMP_KEYS[i][to > from ? 1 : 2]); return abs(to - from); }
+    *k = ir_dev_key(d, LAMP_KEYS[i][0]);
+    return d->dir[i] == 2 ? (from - to + n) % n : (to - from + n) % n; // after the end the other end
+}
+static const char *plan_lamp(const ir_dev_full_t *d, const ir_devset_t *q, ir_code_t *c, uint8_t *times, int *n)
+{
+    ir_lamp_state_t *l = &s_plan.lamp;
+    const ir_lamp_state_t was = *l;
+    const ir_key_t *k;
+    const char *e = NULL;
+    for (int i = 0; i < 2; i++)
+    {
+        if (!(q->has & IR_S_BR << i)) continue;
+        if (q->lv[i] < 1 || q->lv[i] > d->steps[i] || ((q->has & IR_S_ON) && !q->on)) return "badValue";
+        l->lv[i] = q->lv[i];
+        l->on = true; // a level turns it on
+    }
+    if (q->has & IR_S_ON) l->on = q->on;
+    if (l->on != was.on)
+        e = key_code(ir_dev_key(d, l->on ? "on" : "off") ?: ir_dev_key(d, "power"), &c[(*n)++]);
+    for (int i = 0; !e && l->on && i < 2; i++)
+    {
+        if (l->lv[i] == was.lv[i]) continue;
+        const int m = lamp_move(d, i, was.lv[i], l->lv[i], &k);
+        times[*n] = m;
+        e = key_code(k, &c[(*n)++]);
+    }
+    return e;
+}
+static void lamp_press(const ir_dev_full_t *d, const char *k)
+{
+    ir_lamp_state_t *l = &s_plan.lamp;
+    if (!strcmp(k, "power")) l->on = !l->on;
+    else if (!strcmp(k, "on") || !strcmp(k, "off")) l->on = k[1] == 'n';
+    for (int i = 0; l->on && i < 2; i++)
+        for (int j = 0; j < 3; j++)
+        {
+            const int n = d->steps[i], v = l->lv[i];
+            if (!n || strcmp(k, LAMP_KEYS[i][j])) continue;
+            if (j) l->lv[i] = j == 1 ? (v < n ? v + 1 : n) : (v > 1 ? v - 1 : 1);
+            else l->lv[i] = d->dir[i] == 2 ? (v + n - 2) % n + 1 : v % n + 1;
+        }
+}
+
 static const char *plan_press(const ir_dev_full_t *d, const char *k, ir_code_t *c, int *n)
 {
     ir_fan_state_t *f = &s_plan.fan;
@@ -733,18 +830,24 @@ static const char *plan_press(const ir_dev_full_t *d, const char *k, ir_code_t *
         else if (!strcmp(k, "power")) f->on = !f->on;
         else if (!strcmp(k, "osc")) f->osc = !f->osc;
     }
+    if (d->kind == IR_DEV_LAMP) lamp_press(d, k);
     *n = 1;
     return key_code(key, c);
 }
 
-const char *ir_dev_plan(const ir_devset_t *q, bool press, ir_code_t c[IR_DEV_CODES], int *n)
+const char *ir_dev_plan(const ir_devset_t *q, bool press, ir_code_t c[IR_DEV_CODES], uint8_t times[IR_DEV_CODES], int *n)
 {
     const rec_t *r = rec(q->dev);
     ir_dev_full_t d;
     const char *e = ir_dev_load(q->dev, &d);
     *n = 0;
+    memset(times, 1, IR_DEV_CODES);
     if (r) s_plan = r->d.st;
-    if (!e) e = press ? plan_press(&d, q->k, c, n) : d.kind == IR_DEV_AC ? plan_ac(&d, q, c, n) : d.kind == IR_DEV_FAN ? plan_fan(&d, q, c, n) : "notFound";
+    if (!e) e = press                   ? plan_press(&d, q->k, c, n)
+                : d.kind == IR_DEV_AC   ? plan_ac(&d, q, c, n)
+                : d.kind == IR_DEV_FAN  ? plan_fan(&d, q, c, n)
+                : d.kind == IR_DEV_LAMP ? plan_lamp(&d, q, c, times, n)
+                                        : "notFound";
     ir_dev_free(&d);
     return e;
 }

@@ -72,7 +72,7 @@ void ir_out_code(ir_out_t *o, const ir_code_t *c, bool received)
 const char *const ir_ac_modes[] = {"off", "auto", "cool", "heat", "dry", "fan_only", NULL};
 const char *const ir_ac_fans[] = {"auto", "quiet", "low", "medium_low", "medium", "medium_high", "high", "turbo", NULL};
 const char *const ir_ac_swings[] = {"off", "vertical", "horizontal", "both", NULL};
-const char *const ir_dev_kinds[] = {"remote", "ac", "fan", NULL};
+const char *const ir_dev_kinds[] = {"remote", "ac", "fan", "lamp", NULL};
 void ir_out_words(ir_out_t *o, const char *const *words, unsigned mask)
 {
     const char *sep = "[";
@@ -421,19 +421,19 @@ static const char *devset_field(ir_rd_t *r, const char *key, void *arg)
         return NULL;
     }
     if (!strcmp(key, "k")) return ir_rd_str(r, q->k, sizeof(q->k)) == 1 ? NULL : "notFound";
-    if (!strcmp(key, "on") || !strcmp(key, "osc"))
+    if (!strcmp(key, "on") || !strcmp(key, "osc") || !strcmp(key, "sync"))
     {
-        bool *b = key[1] == 'n' ? &q->on : &q->osc;
+        bool sync = false, *b = key[0] == 's' ? &sync : key[1] == 'n' ? &q->on : &q->osc;
         *b = ir_rd_word(r, "true");
-        q->has |= key[1] == 'n' ? IR_S_ON : IR_S_OSC;
+        q->has |= key[0] == 's' ? (sync ? IR_S_SYNC : 0) : key[1] == 'n' ? IR_S_ON : IR_S_OSC;
         return *b || ir_rd_word(r, "false") ? NULL : "badValue";
     }
-    if (!strcmp(key, "temp") || !strcmp(key, "speed"))
+    if (!strcmp(key, "temp") || !strcmp(key, "speed") || !strcmp(key, "br") || !strcmp(key, "ct"))
     {
-        const bool t = key[0] == 't';
+        const bool t = key[0] == 't', l = key[1] == 'r' || key[1] == 't';
         if (!ir_rd_num(r, &v, t ? 2 : 1) || v < 0 || v > 200) return "badValue";
-        *(t ? &q->t2 : &q->speed) = v;
-        q->has |= t ? IR_S_TEMP : IR_S_SPEED;
+        *(t ? &q->t2 : l ? &q->lv[key[0] == 'c'] : &q->speed) = v;
+        q->has |= t ? IR_S_TEMP : l ? IR_S_BR << (key[0] == 'c') : IR_S_SPEED;
         return NULL;
     }
     return ir_rd_skip(r) ? NULL : "badJson";
