@@ -1,5 +1,5 @@
 name: "xzg_ir_component"
-version: "0.3.1"
+version: "0.4.0"
 maintainers: ["xyzroe <i@xyzroe.cc>"]
 description: "IR transmitter and receiver for ESP32 / ESP32-S3: raw timings and 152 protocols, learning, presets, virtual remotes, air conditioners (33 models) and fans, MQTT with Home Assistant (MQTT Infrared) and HOMEd discovery, REST API"
 url: "https://github.com/xyzroe/xzg_ir_component"
