@@ -122,7 +122,7 @@ Use the component as a git dependency in the `idf_component.yml` of your main co
 dependencies:
   xyzroe/xzg_ir_component:
     git: https://github.com/xyzroe/xzg_ir_component.git
-    version: v0.4.0 # tag, branch or commit
+    version: v0.5.0 # tag, branch or commit
 ```
 
 It is enabled by default (`CONFIG_XZG_IR=y`). Start it once, before the MQTT client
