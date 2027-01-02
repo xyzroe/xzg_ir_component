@@ -5,6 +5,13 @@ All notable changes to this component are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+### Added
+
+- `set` accepts `"toggle"` for `on` and `osc` (bool stays valid): the assumed state is flipped, also with `sync`. Works for fan, lamp and AC (`on`).
+- Optional per-device `gap` (50..5000 ms, device file): pause between the presses of one `set`. Without it the old defaults apply (`CONFIG_XZG_IR_PRESS_GAP_MS` for a lamp, 40 ms otherwise). An older component ignores the field.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

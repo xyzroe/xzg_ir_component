@@ -424,6 +424,11 @@ static const char *devset_field(ir_rd_t *r, const char *key, void *arg)
     if (!strcmp(key, "on") || !strcmp(key, "osc") || !strcmp(key, "sync"))
     {
         bool sync = false, *b = key[0] == 's' ? &sync : key[1] == 'n' ? &q->on : &q->osc;
+        if (key[0] != 's' && ir_rd_word(r, "\"toggle\""))
+        {
+            q->has |= key[1] == 'n' ? IR_S_ON_TGL : IR_S_OSC_TGL;
+            return NULL;
+        }
         *b = ir_rd_word(r, "true");
         q->has |= key[0] == 's' ? (sync ? IR_S_SYNC : 0) : key[1] == 'n' ? IR_S_ON : IR_S_OSC;
         return *b || ir_rd_word(r, "false") ? NULL : "badValue";

@@ -594,7 +594,8 @@ static const char *dev_send(const char *js, int len, bool press, ir_out_t *o)
     if (!d) return "notFound";
     if (!s_tx && !sync) return "noTx";
     e = ir_dev_plan(&q, press, c, times, &n);
-    const int32_t gap = d->kind == IR_DEV_LAMP ? CONFIG_XZG_IR_PRESS_GAP_MS * 1000 : IR_REPEAT_GAP_US;
+    const int gap_ms = ir_dev_gap_ms(q.dev);
+    const int32_t gap = gap_ms ? gap_ms * 1000 : d->kind == IR_DEV_LAMP ? CONFIG_XZG_IR_PRESS_GAP_MS * 1000 : IR_REPEAT_GAP_US;
     if (!e && !sync && s_jobs + n > QUEUE + 1) e = "busy"; // all or nothing
     for (int i = 0; !e && !sync && i < n; i++) e = ir_code_check(&c[i]);
     for (int i = 0; !e && !sync && i < n; i++) e = tx_add(&c[i], 0, times[i], gap);

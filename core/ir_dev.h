@@ -38,6 +38,7 @@ typedef struct {                // the whole device, from its file; the texts be
     bool no_model;
     ir_ac_caps_t caps;          // ac: of the model, or what the learned keys can do
     int speeds;                 // fan: keys s1..sN
+    uint16_t gap_ms;            // pause between the presses of one set: 0 = default, else 50..5000
     uint8_t steps[2], dir[2];   // lamp "br" "ct": steps 0 = none or 2..16; one key: dir 0 = up (not saved), 1 = up, 2 = down
     int nkeys;
     ir_key_t *keys;

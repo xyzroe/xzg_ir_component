@@ -58,6 +58,7 @@ Ids are shared with the presets and are never used again.
 - **Air conditioner with a `model`** (a name of `ac_models`): no `keys`. `base` (optional) is a code scanned from the remote of the unit; it gives the bits that the model does not know.
 - **Air conditioner without `model`** = learned: each key is a whole state, `off` or `<mode>/<temperature>/<fan>/<swing>`, `-` for a part that the unit does not have. What it can do follows from its keys. The nearest key is sent: the mode must fit, then fan, swing and temperature count in this order; the state takes the values of that key. No key of this mode: `notLearned`. With keys only for 22 and 26 a step from 22 to 23 goes back to 22: offer only learned temperatures.
 - `roomTopic` and `roomTpl` (up to 128 characters each, only `ac`) go into the Home Assistant config as current temperature, nothing else uses them.
+- `gap` (50..5000 ms, optional, any device that sends several presses in one `set`): pause between the presses; without it 40 ms, a lamp `CONFIG_XZG_IR_PRESS_GAP_MS`.
 
 Words: mode `off` `auto` `cool` `heat` `dry` `fan_only`; fan `auto` `quiet` `low` `medium_low` `medium` `medium_high` `high` `turbo`; swing `off` `vertical` `horizontal` `both`.
 

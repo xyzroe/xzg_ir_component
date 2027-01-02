@@ -238,6 +238,13 @@ static const char *dev_field(ir_rd_t *r, const char *key, void *arg)
     if (!strcmp(key, "base")) return span(r, &p->base, &p->base_len);
     if (!strcmp(key, "roomTopic")) return text(r, &d->room, TEXT_MAX);
     if (!strcmp(key, "roomTpl")) return text(r, &d->room_tpl, TEXT_MAX);
+    if (!strcmp(key, "gap"))
+    {
+        if (ir_rd_word(r, "null")) return NULL;
+        if (!ir_rd_num(r, &v, 1) || (v && (v < 50 || v > 5000))) return "badValue";
+        d->gap_ms = v;
+        return NULL;
+    }
     for (int i = 0; i < 2; i++)
     {
         static const char *const DIRS[] = {"-", "up", "down", NULL};
@@ -547,6 +554,7 @@ static const char *out_dev(ir_out_t *o, const ir_dev_full_t *d, int id) // the f
     opt(o, "tpl", p->tpl);
     opt(o, "roomTopic", d->room);
     opt(o, "roomTpl", d->room_tpl);
+    if (d->gap_ms) ir_out_fmt(o, ",\"gap\":%u", d->gap_ms);
     for (int i = 0; d->kind == IR_DEV_LAMP && i < 2; i++)
     {
         if (d->steps[i]) ir_out_fmt(o, ",\"%s\":%u", LAMP_KEYS[i][0], d->steps[i]);
@@ -835,14 +843,33 @@ static const char *plan_press(const ir_dev_full_t *d, const char *k, ir_code_t *
     return key_code(key, c);
 }
 
-const char *ir_dev_plan(const ir_devset_t *q, bool press, ir_code_t c[IR_DEV_CODES], uint8_t times[IR_DEV_CODES], int *n)
+int ir_dev_gap_ms(int id) // 0 = default
 {
-    const rec_t *r = rec(q->dev);
     ir_dev_full_t d;
-    const char *e = ir_dev_load(q->dev, &d);
+    const int g = ir_dev_load(id, &d) ? 0 : d.gap_ms;
+    ir_dev_free(&d);
+    return g;
+}
+const char *ir_dev_plan(const ir_devset_t *q0, bool press, ir_code_t c[IR_DEV_CODES], uint8_t times[IR_DEV_CODES], int *n)
+{
+    const rec_t *r = rec(q0->dev);
+    ir_devset_t qq = *q0;
+    const ir_devset_t *q = &qq;
+    ir_dev_full_t d;
+    const char *e = ir_dev_load(q0->dev, &d);
     *n = 0;
     memset(times, 1, IR_DEV_CODES);
     if (r) s_plan = r->d.st;
+    if (qq.has & IR_S_ON_TGL) // flip the assumed state
+    {
+        qq.on = d.kind == IR_DEV_AC ? !s_plan.ac.mode : d.kind == IR_DEV_LAMP ? !s_plan.lamp.on : !s_plan.fan.on;
+        qq.has = (qq.has & ~IR_S_ON_TGL) | IR_S_ON;
+    }
+    if (qq.has & IR_S_OSC_TGL)
+    {
+        qq.osc = !s_plan.fan.osc;
+        qq.has = (qq.has & ~IR_S_OSC_TGL) | IR_S_OSC;
+    }
     if (!e) e = press                   ? plan_press(&d, q->k, c, n)
                 : d.kind == IR_DEV_AC   ? plan_ac(&d, q, c, n)
                 : d.kind == IR_DEV_FAN  ? plan_fan(&d, q, c, n)
