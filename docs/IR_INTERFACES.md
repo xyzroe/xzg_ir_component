@@ -58,6 +58,7 @@ Ids are shared with the presets and are never used again.
 - **Air conditioner with a `model`** (a name of `ac_models`): no `keys`. `base` (optional) is a code scanned from the remote of the unit; it gives the bits that the model does not know.
 - **Air conditioner without `model`** = learned: each key is a whole state, `off` or `<mode>/<temperature>/<fan>/<swing>`, `-` for a part that the unit does not have. What it can do follows from its keys. The nearest key is sent: the mode must fit, then fan, swing and temperature count in this order; the state takes the values of that key. No key of this mode: `notLearned`. With keys only for 22 and 26 a step from 22 to 23 goes back to 22: offer only learned temperatures.
 - `roomTopic` and `roomTpl` (up to 128 characters each, only `ac`) go into the Home Assistant config as current temperature, nothing else uses them.
+- `gap` (50..5000 ms, optional, any device that sends several presses in one `set`): pause between the presses; without it 40 ms, a lamp `CONFIG_XZG_IR_PRESS_GAP_MS`.
 
 Words: mode `off` `auto` `cool` `heat` `dry` `fan_only`; fan `auto` `quiet` `low` `medium_low` `medium` `medium_high` `high` `turbo`; swing `off` `vertical` `horizontal` `both`.
 
@@ -127,7 +128,7 @@ The host publishes `T/status` (`online` / `offline`, retained), the availability
 | `settings` | any of `irDuty` `irIdle` `irJoin` `irMute` `irRxHz` `irRxPub` | change settings; one bad value = nothing changes |
 | `press` | `{"dev":31,"k":"power"}` | send a key of a remote or fan. Fan: `off`, `power`, `s1`.. and `osc` also change the state; lamp: `power`, `on`, `off` and, while on, `br*` `ct*` one step |
 | `set` | `{"dev":32,"mode":"cool","temp":23,"fan":"auto","swing":"off"}` | air conditioner: change some fields and send the whole state. `"on":true` = `last` mode, `"on":false` = `off`. Off is sent also when the state is off already: the unit may be on. Other fields while it is off: only the state changes, nothing is sent |
-| `set` | `{"dev":34,"on":true,"speed":2,"osc":true}` | fan: sends the keys of the changed fields. A speed above 0 also switches it on, 0 = off. Switching on uses `power`, without that key the speed. No key for a field: `notLearned` |
+| `set` | `{"dev":34,"on":true,"speed":2,"osc":true}` | fan: sends the keys of the changed fields. A speed above 0 also switches it on, 0 = off. Switching on uses `power`, without that key the speed. No key for a field: `notLearned` `on` and `osc` also accept `"toggle"` (flips the assumed state, also with `sync`). |
 | `set` | `{"dev":40,"on":true,"br":3,"ct":1}` | lamp: sends the presses from the assumed level to the wanted one (power first, then `br`, then `ct`), with `CONFIG_XZG_IR_PRESS_GAP_MS` (300) between presses. A level also switches it on; `"on":false` with a level = `badValue`. New lamp: off, `br` N, `ct` 1 |
 | `set` | `{"dev":40,"br":3,"sync":true}` | any `ac` / `fan` / `lamp`: takes the fields into the state and publishes it, sends nothing (also without a transmitter). To correct the assumed state |
 | `dev_save` | a [device](#virtual-devices) | create, or with `id` replace the whole device |

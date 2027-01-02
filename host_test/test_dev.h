@@ -228,6 +228,17 @@ static void t_dev_control(void)
     OK(drain() == 4);
     EQ(mq("cmd/set", "{\"dev\":15,\"speed\":3,\"sync\":true}"), STATE(15, FAN("true", "3", "false"))); // the state only
     OK(!ir_core_sending());
+    // "toggle" flips the assumed state; bool stays valid
+    drain();
+    EQ(mq("cmd/set", "{\"dev\":15,\"on\":\"toggle\"}"), STATE(15, FAN("false", "3", "false")));
+    OK(air() == 8 && drain() == 1);
+    EQ(mq("cmd/set", "{\"dev\":15,\"on\":\"toggle\",\"osc\":\"toggle\"}"), STATE(15, FAN("true", "3", "true")));
+    OK(drain() == 2);
+    EQ(mq("cmd/set", "{\"dev\":15,\"osc\":\"toggle\",\"sync\":true}"), STATE(15, FAN("true", "3", "false"))); // the state only
+    OK(!ir_core_sending());
+    EQ(mq("cmd/set", "{\"dev\":15,\"on\":\"bogus\"}"), err("set", "badValue"));
+    EQ(mq("cmd/set", "{\"dev\":15,\"on\":false}"), STATE(15, FAN("false", "3", "false")));
+    drain();
     // fan with a power toggle, no osc
     mq("cmd/dev_save", "{\"kind\":\"fan\",\"name\":\"p\",\"keys\":[{\"k\":\"power\",\"preset\":1},{\"k\":\"s1\",\"preset\":2},{\"k\":\"s2\",\"preset\":3}]}"); // 17
     EQ(mq("cmd/set", "{\"dev\":17,\"speed\":2}"), STATE(17, FAN("true", "2", "false")));
@@ -459,7 +470,12 @@ static void t_dev_lamp(void)
     EQ(mq("cmd/set", "{\"dev\":10,\"on\":true,\"br\":2,\"ct\":3,\"sync\":true}"), STATE(10, LAMP("true", "2", "3")));
     EQ(mq("cmd/set", "{\"dev\":10,\"sync\":false,\"br\":2}"), STATE(10, LAMP("true", "2", "3")));
     OK(s_air_n == a0 && !ir_core_sending());
-    // on and off keys, one brightness key with 2 steps: no direction needed; power only
+        // toggle on a lamp
+    EQ(mq("cmd/set", "{\"dev\":10,\"on\":\"toggle\"}"), STATE(10, LAMP("false", "2", "3")));
+    OK(air() == 1 && drain() == 1);
+    EQ(mq("cmd/set", "{\"dev\":10,\"on\":\"toggle\"}"), STATE(10, LAMP("true", "2", "3")));
+    OK(air() == 1 && drain() == 1);
+// on and off keys, one brightness key with 2 steps: no direction needed; power only
     EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"M\",\"br\":2,\"keys\":[" K("on", 2) "," K("off", 3) "," K("br", 4) "," K("x", 5) "]}"), "ok"); // 11
     EQ(mq("cmd/set", "{\"dev\":11,\"br\":1}"), STATE(11, "{\"on\":true,\"br\":1}"));
     OK(air() == 2 && drain() == 1 + 1);
@@ -467,6 +483,18 @@ static void t_dev_lamp(void)
     OK(air() == 3 && drain() == 1);
     EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"N\",\"keys\":[" K("power", 1) "]}"), "ok"); // 12
     EQ(dev_state(12), "{\"on\":false}");
+    // per-device press gap
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"G\",\"gap\":800,\"br\":4,\"brDir\":\"up\",\"keys\":[" K("power", 1) "," K("br", 4) "]}"), "ok"); // 13
+    EQ(dev_file(13), "{\"id\":13,\"kind\":\"lamp\",\"name\":\"G\",\"gap\":800,\"br\":4,\"brDir\":\"up\",\"keys\":[{\"k\":\"power\",\"preset\":1},{\"k\":\"br\",\"preset\":4}]}");
+    EQ(mq("cmd/set", "{\"dev\":13,\"on\":true}"), STATE(13, "{\"on\":true,\"br\":4}"));
+    drain();
+    EQ(mq("cmd/set", "{\"dev\":13,\"br\":2}"), STATE(13, "{\"on\":true,\"br\":2}"));
+    OK(air() == 4 && s_air.n == 2 && s_air.timings[1] == -800000 && drain() == 2);
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"G\",\"gap\":50,\"keys\":[" K("power", 1) "]}"), "ok"); // 14
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"G\",\"gap\":5000,\"keys\":[" K("power", 1) "]}"), "ok"); // 15
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"G\",\"gap\":0,\"keys\":[" K("power", 1) "]}"), "ok"); // 16: default
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"G\",\"gap\":49,\"keys\":[" K("power", 1) "]}"), "badValue");
+    EQ(dev_new("{\"kind\":\"lamp\",\"name\":\"G\",\"gap\":5001,\"keys\":[" K("power", 1) "]}"), "badValue");
     // the state survives a restart; a smaller N keeps it in range
     run(6000);
     boot(true, true);
